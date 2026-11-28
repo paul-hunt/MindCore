@@ -29,6 +29,12 @@ public struct KeyEpoch: Sendable {
         self.sessionKey = sessionKey
     }
 
+    /// The raw root key, for this device's keychain (MindSecurity) only.
+    package var rootKeyMaterial: Data { rootKey.withUnsafeBytes { Data($0) } }
+
+    /// The raw Session key, for this device's strict-tier keychain item only.
+    package var sessionKeyMaterial: Data { sessionKey.withUnsafeBytes { Data($0) } }
+
     /// Derives the content key for a domain. Session records use the Session key
     /// (strict tier, §5.6); every other domain uses the root key (background tier).
     public func key(for domain: KeyDomain) -> SymmetricKey {

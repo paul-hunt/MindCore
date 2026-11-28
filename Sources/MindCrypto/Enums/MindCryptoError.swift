@@ -21,4 +21,7 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     /// A key envelope is malformed, or opened to a different epoch, account
     /// or device than it claims.
     case invalidKeyEnvelope
+    /// A recovery envelope is malformed, or the recovery secret, account or
+    /// epoch doesn't match it.
+    case invalidRecoveryEnvelope
 }

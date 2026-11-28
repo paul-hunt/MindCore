@@ -137,6 +137,24 @@ public actor MindAPIClient {
         let _: Int = try await call(.postKeyEnvelopes, body: ["envelopes": envelopes], key: "stored")
     }
 
+    // MARK: - Recovery envelope (§5.7)
+
+    /// Stores the current epoch's keys wrapped under the recovery secret.
+    /// Only a device in the account's list may; storing it again is fine.
+    public func store(_ envelope: RecoveryEnvelope) async throws {
+        let _: Int = try await call(.storeRecoveryEnvelope, body: ["envelope": envelope], key: "stored")
+    }
+
+    /// The account's recovery envelope, for a device recovering with the
+    /// 24 words; `nil` if none was ever stored. Needs a subscription.
+    public func recoveryEnvelope() async throws -> RecoveryEnvelope? {
+        do {
+            return try await call(.recoveryEnvelope, key: "envelope")
+        } catch MindAPIError.server(status: 404, _) {
+            return nil
+        }
+    }
+
     // MARK: - Sync (§6.4)
 
     /// Pushes one batch, all or nothing. Pushing it again returns the same

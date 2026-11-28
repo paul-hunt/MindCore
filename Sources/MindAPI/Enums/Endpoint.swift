@@ -24,10 +24,11 @@ public enum Endpoint: Sendable, Hashable {
     case entitlements
     case reportTransaction
     case recoveryEnvelope
+    case storeRecoveryEnvelope
 
     public var method: HTTPMethod {
         switch self {
-        case .deviceList, .pairingMessages, .keyEnvelopes, .pull, .heads, .entitlements:
+        case .deviceList, .pairingMessages, .keyEnvelopes, .pull, .heads, .entitlements, .recoveryEnvelope:
             .get
         case .closePairingRequest:
             .delete
@@ -38,14 +39,14 @@ public enum Endpoint: Sendable, Hashable {
 
     /// Whether sending it twice can't repeat its effect, so it may be retried
     /// after a lost reply. GETs and DELETEs; pushes, device-list entries and
-    /// key envelopes and App Store transactions, which the server accepts
-    /// again by content; pairing
+    /// key envelopes, the recovery envelope and App Store transactions, which
+    /// the server accepts again by content; pairing
     /// calls and the refresh, which carry an `Idempotency-Key` or are
     /// covered by the server's retry window. Not the Apple exchange: its
     /// nonce works once.
     public var isRetrySafe: Bool {
         switch self {
-        case .appleExchange, .claimJob, .completeJob, .releaseJob, .recoveryEnvelope:
+        case .appleExchange, .claimJob, .completeJob, .releaseJob:
             false
         default:
             true
@@ -69,7 +70,7 @@ public enum Endpoint: Sendable, Hashable {
         case .releaseJob(let id): "/v1/jobs/\(id.uuidString.lowercased())/release"
         case .entitlements: "/v1/entitlements"
         case .reportTransaction: "/v1/entitlements/transactions"
-        case .recoveryEnvelope: "/v1/backup/recovery-envelope"
+        case .recoveryEnvelope, .storeRecoveryEnvelope: "/v1/backup/recovery-envelope"
         }
     }
 

@@ -288,6 +288,27 @@ struct MindAPIClientTests {
         #expect(policy.delay(after: 1, retryAfter: 60) == 8)
     }
 
+    @Test func storesAndFetchesTheRecoveryEnvelope() async throws {
+        let envelope = try RecoveryEnvelope.seal(.generate(number: 1), accountID: accountID, with: .generate())
+        let envelopeJSON = String(decoding: try JSONEncoder.mindAPI.encode(envelope), as: UTF8.self)
+        let transport = FakeTransport { request, _ in
+            request.httpMethod == "POST" ? (201, #"{"stored":1}"#, [:]) : (200, #"{"envelope":\#(envelopeJSON)}"#, [:])
+        }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+
+        try await api.store(envelope)
+        let request = try #require(await transport.requests.first)
+        #expect(request.url?.path() == "/v1/backup/recovery-envelope")
+        let sent = try #require(Self.json(request)["envelope"] as? [String: Any])
+        #expect(Set(sent.keys) == ["accountID", "epochNumber", "sealedBox"])
+        #expect(sent["epochNumber"] as? Int == 1)
+        #expect(sent["sealedBox"] as? String == envelope.sealedBox.base64EncodedString())
+        #expect(try await api.recoveryEnvelope() == envelope)
+
+        let empty = FakeTransport { _, _ in (404, #"{"error":"no_recovery_envelope"}"#, [:]) }
+        #expect(try await client(empty, store: MemoryCredentialStore(session())).recoveryEnvelope() == nil)
+    }
+
     // MARK: Wire format
 
     @Test func decodesTheServersResponses() async throws {

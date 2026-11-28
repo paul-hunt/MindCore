@@ -71,4 +71,29 @@ public struct KeyAccount: RawRepresentable, Hashable, Sendable {
     /// app can ask Apple whether the person revoked milliMind's access, and
     /// sign out if they did. Never sent anywhere.
     public static let appleUserID = KeyAccount(rawValue: "apple-user.v1")
+
+    /// An epoch's root key (PROJECT.md §5.2), 32 bytes. Background tier, so
+    /// sync can decrypt in the background (§5.6).
+    public static func epochRootKey(_ number: UInt32) -> KeyAccount {
+        KeyAccount(rawValue: "epoch-root.\(number).v1")
+    }
+
+    /// An epoch's Session key, 32 bytes. Always strict tier (§5.6). Absent on
+    /// a device without a passcode; the key is still in this device's key
+    /// envelope on the server.
+    public static func epochSessionKey(_ number: UInt32) -> KeyAccount {
+        KeyAccount(rawValue: "epoch-session.\(number).v1")
+    }
+
+    /// This device's sync state (account, pinned device-list head, recovery
+    /// signing public key, whether the recovery secret was checked), as JSON.
+    /// Background tier. Not secret, but it pins the device list, so it lives
+    /// with the keys rather than in preferences a backup could restore.
+    public static let syncState = KeyAccount(rawValue: "sync-state.v1")
+
+    /// The recovery secret and epoch 1's keys, held only while turning on
+    /// sync uploads them (seconds), so an interrupted upload can finish with
+    /// the same keys. Removed as soon as the upload completes; the app never
+    /// keeps the recovery secret otherwise (PROJECT.md §5.7).
+    public static let pendingSyncSetup = KeyAccount(rawValue: "sync-setup-pending.v1")
 }
