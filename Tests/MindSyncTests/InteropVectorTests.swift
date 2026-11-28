@@ -43,12 +43,22 @@ struct InteropVectorTests {
             signedContent: entries.map { $0.signedContent(accountID: accountID) },
             envelopes: [first, second],
             envelopeHashes: [first.hash(accountID: accountID), second.hash(accountID: accountID)],
-            keyEnvelope: try KeyEnvelope.seal(epoch1, accountID: accountID, to: b.publicKeys)
+            keyEnvelope: try KeyEnvelope.seal(epoch1, accountID: accountID, to: b.publicKeys),
+            compaction: try CompactionRecord.make(
+                retireBelowEpoch: 2, throughServerSeq: 9,
+                anchors: [
+                    SyncCheckpoint(authorDeviceID: a.deviceID, deviceSeq: 2, envelopeHash: second.hash(accountID: accountID)),
+                    SyncCheckpoint(authorDeviceID: b.deviceID, deviceSeq: 7, envelopeHash: Data(repeating: 7, count: 32)),
+                ],
+                list: rotateRecovery.list, identity: a
+            )
         )
+        let compaction = vectors.compaction
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(vectors).write(to: URL(fileURLWithPath: path))
+        #expect(compaction.isValid(in: rotateRecovery.list))
     }
 
     func envelope(seq: UInt64, prev: Data, author: DeviceIdentity, accountID: UUID, body: String) throws -> SyncEnvelope {
@@ -66,5 +76,6 @@ struct InteropVectorTests {
         let envelopes: [SyncEnvelope]
         let envelopeHashes: [Data]
         let keyEnvelope: KeyEnvelope
+        let compaction: CompactionRecord
     }
 }

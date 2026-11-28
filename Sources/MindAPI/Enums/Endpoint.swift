@@ -20,6 +20,8 @@ public enum Endpoint: Sendable, Hashable {
     case push
     case pull(after: UInt64, limit: Int)
     case heads
+    case compaction
+    case postCompaction
     case claimJob
     case completeJob(id: UUID)
     case releaseJob(id: UUID)
@@ -30,7 +32,7 @@ public enum Endpoint: Sendable, Hashable {
 
     public var method: HTTPMethod {
         switch self {
-        case .deviceList, .pairingMessages, .keyEnvelopes, .keyHistory, .pull, .heads, .entitlements, .recoveryEnvelope:
+        case .deviceList, .pairingMessages, .keyEnvelopes, .keyHistory, .pull, .heads, .compaction, .entitlements, .recoveryEnvelope:
             .get
         case .closePairingRequest:
             .delete
@@ -41,7 +43,7 @@ public enum Endpoint: Sendable, Hashable {
 
     /// Whether sending it twice can't repeat its effect, so it may be retried
     /// after a lost reply. GETs and DELETEs; pushes, device-list entries and
-    /// key envelopes, the recovery envelope and App Store transactions, which
+    /// key envelopes, compactions, the recovery envelope and App Store transactions, which
     /// the server accepts again by content; pairing
     /// calls and the refresh, which carry an `Idempotency-Key` or are
     /// covered by the server's retry window. Not the Apple exchange: its
@@ -68,6 +70,7 @@ public enum Endpoint: Sendable, Hashable {
         case .push: "/v1/sync/push"
         case .pull: "/v1/sync/pull"
         case .heads: "/v1/sync/heads"
+        case .compaction, .postCompaction: "/v1/sync/compaction"
         case .claimJob: "/v1/jobs/claim"
         case .completeJob(let id): "/v1/jobs/\(id.uuidString.lowercased())/complete"
         case .releaseJob(let id): "/v1/jobs/\(id.uuidString.lowercased())/release"

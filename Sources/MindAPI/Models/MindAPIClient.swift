@@ -181,6 +181,23 @@ public actor MindAPIClient {
         try await call(.heads, key: "heads")
     }
 
+    /// Asks the server to delete the envelopes a compaction covers
+    /// (§5.2, §6.4). The server checks the signature and the anchors against
+    /// what it holds; sending the same record again is fine.
+    public func compact(_ record: CompactionRecord) async throws -> CompactionResult {
+        try await call(.postCompaction, body: ["compaction": record], key: "result")
+    }
+
+    /// The newest compaction, if the account has had one. Check it with
+    /// `CompactionRecord.isValid(in:)` before using its anchors.
+    public func compaction() async throws -> CompactionRecord? {
+        do {
+            return try await call(.compaction, key: "compaction")
+        } catch MindAPIError.server(status: 404, _) {
+            return nil
+        }
+    }
+
     public func entitlements() async throws -> EntitlementStatus {
         try await call(.entitlements)
     }
