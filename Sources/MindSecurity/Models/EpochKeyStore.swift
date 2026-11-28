@@ -56,6 +56,15 @@ public struct EpochKeyStore: Sendable {
         (try? keychain.exists(account: .epochRootKey(number))) ?? false
     }
 
+    /// Adds the passcode copy of an epoch's root key (with a milliMind
+    /// passcode, PROJECT.md §5.6), replacing any earlier one. `context` must
+    /// carry the passcode as its application password.
+    public func savePasscodeCopy(_ epoch: KeyEpoch, context: LAContext) throws {
+        let account = KeyAccount.epochRootKey(epoch.number).passcodeCopy
+        try keychain.delete(account: account)
+        try keychain.add(epoch.rootKeyMaterial, account: account, protection: .appPassword(allowsBiometry: false), context: context)
+    }
+
     /// Removes an epoch's keys (signing out of sync, or a setup that was
     /// abandoned before anything reached the server).
     public func delete(_ number: UInt32) throws {
