@@ -11,7 +11,9 @@ import Foundation
 public struct KeyEpoch: Sendable {
     public let number: UInt32
     let rootKey: SymmetricKey
-    let sessionKey: SymmetricKey
+    /// Absent when loaded for background work: the Session key is strict
+    /// tier and only read after the person unlocks (§5.6).
+    let sessionKey: SymmetricKey?
 
     /// Generates a new epoch from the system CSPRNG.
     public static func generate(number: UInt32) -> KeyEpoch {
@@ -29,16 +31,34 @@ public struct KeyEpoch: Sendable {
         self.sessionKey = sessionKey
     }
 
+    /// The root key alone, as background work loads it from the keychain.
+    /// Journal and other ordinary records work; Session records and
+    /// wrapping the epoch for another device need the full epoch.
+    package init(number: UInt32, rootKey: SymmetricKey) {
+        self.number = number
+        self.rootKey = rootKey
+        self.sessionKey = nil
+    }
+
+    /// Whether the Session key is here (not a background-only load).
+    public var hasSessionKey: Bool { sessionKey != nil }
+
     /// The raw root key, for this device's keychain (MindSecurity) only.
     package var rootKeyMaterial: Data { rootKey.withUnsafeBytes { Data($0) } }
 
     /// The raw Session key, for this device's strict-tier keychain item only.
-    package var sessionKeyMaterial: Data { sessionKey.withUnsafeBytes { Data($0) } }
+    package var sessionKeyMaterial: Data? { sessionKey?.withUnsafeBytes { Data($0) } }
 
     /// Derives the content key for a domain. Session records use the Session key
     /// (strict tier, §5.6); every other domain uses the root key (background tier).
     public func key(for domain: KeyDomain) -> SymmetricKey {
-        let input = domain == .sessionRecords ? sessionKey : rootKey
+        let input: SymmetricKey
+        if domain == .sessionRecords {
+            guard let sessionKey else { preconditionFailure("Session records need the full epoch, not a background load") }
+            input = sessionKey
+        } else {
+            input = rootKey
+        }
         var info = Data(domain.rawValue.utf8)
         info.appendBigEndian(number)
         return HKDF<SHA256>.deriveKey(inputKeyMaterial: input, info: info, outputByteCount: 32)

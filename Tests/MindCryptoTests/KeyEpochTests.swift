@@ -15,7 +15,7 @@ struct KeyEpochTests {
 
     @Test func derivationIsDeterministic() {
         let epoch = KeyEpoch.generate(number: 3)
-        let copy = KeyEpoch(number: 3, rootKey: epoch.rootKey, sessionKey: epoch.sessionKey)
+        let copy = KeyEpoch(number: 3, rootKey: epoch.rootKey, sessionKey: epoch.sessionKey!)
         #expect(epoch.key(for: .journalRecords) == copy.key(for: .journalRecords))
         #expect(epoch.commitment == copy.commitment)
     }
@@ -32,5 +32,17 @@ struct KeyEpochTests {
         let swapped = KeyEpoch(number: 1, rootKey: epoch.rootKey, sessionKey: SymmetricKey(size: .bits256))
         #expect(epoch.key(for: .journalRecords) == swapped.key(for: .journalRecords))
         #expect(epoch.key(for: .sessionRecords) != swapped.key(for: .sessionRecords))
+    }
+
+    @Test func aBackgroundLoadHasOnlyTheRootKey() throws {
+        let epoch = KeyEpoch.generate(number: 2)
+        let background = KeyEpoch(number: 2, rootKey: epoch.rootKey)
+        #expect(!background.hasSessionKey && epoch.hasSessionKey)
+        #expect(background.key(for: .journalRecords) == epoch.key(for: .journalRecords))
+        #expect(background.commitment == epoch.commitment)
+        // It can't be wrapped for another device or the recovery envelope.
+        let device = try DeviceIdentity.generate(deviceID: UUID(), preferSecureEnclave: false)
+        #expect(throws: MindCryptoError.sessionKeyUnavailable) { try KeyEnvelope.seal(background, accountID: UUID(), to: device.publicKeys) }
+        #expect(throws: MindCryptoError.sessionKeyUnavailable) { try RecoveryEnvelope.seal(background, accountID: UUID(), with: .generate()) }
     }
 }

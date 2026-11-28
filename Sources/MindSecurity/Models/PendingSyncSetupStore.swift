@@ -21,11 +21,12 @@ public struct PendingSyncSetupStore: Sendable {
     }
 
     public func save(secret: RecoverySecret, epoch: KeyEpoch) throws {
+        guard let session = epoch.sessionKeyMaterial else { throw MindCryptoError.sessionKeyUnavailable }
         var data = Data([Self.version])
         data.append(secret.entropyMaterial)
         data.append(contentsOf: withUnsafeBytes(of: epoch.number.bigEndian) { Array($0) })
         data.append(epoch.rootKeyMaterial)
-        data.append(epoch.sessionKeyMaterial)
+        data.append(session)
         try keychain.replace(data, account: .pendingSyncSetup)
     }
 

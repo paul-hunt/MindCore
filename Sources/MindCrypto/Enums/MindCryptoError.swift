@@ -24,4 +24,7 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     /// A recovery envelope is malformed, or the recovery secret, account or
     /// epoch doesn't match it.
     case invalidRecoveryEnvelope
+    /// The epoch was loaded without its Session key (background work), and
+    /// this needs the full epoch.
+    case sessionKeyUnavailable
 }

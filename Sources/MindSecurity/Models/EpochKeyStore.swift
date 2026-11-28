@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
+import CryptoKit
 import Foundation
+import LocalAuthentication
 import MindCrypto
 
 /// This device's copies of the account's epoch keys (PROJECT.md §5.2, §5.6).
@@ -23,12 +25,30 @@ public struct EpochKeyStore: Sendable {
     @discardableResult
     public func save(_ epoch: KeyEpoch) throws -> Bool {
         try addUnlessPresent(epoch.rootKeyMaterial, account: .epochRootKey(epoch.number), tier: .background)
+        guard let session = epoch.sessionKeyMaterial else { return false }
         do {
-            try addUnlessPresent(epoch.sessionKeyMaterial, account: .epochSessionKey(epoch.number), tier: .strict)
+            try addUnlessPresent(session, account: .epochSessionKey(epoch.number), tier: .strict)
             return true
         } catch {
             return false
         }
+    }
+
+    /// An epoch's root key, for sealing and opening ordinary records
+    /// (no Session key). Background tier, or with Strict Mode on, the
+    /// unlock's authentication `context`.
+    public func loadRoot(_ number: UInt32, context: LAContext? = nil) throws -> KeyEpoch? {
+        guard let data = try keychain.read(account: .epochRootKey(number), context: context) else { return nil }
+        guard data.count == 32 else { throw KeychainError.invalidItem }
+        return KeyEpoch(number: number, rootKey: SymmetricKey(data: data))
+    }
+
+    /// An epoch's root key read by the caller, which chooses the copy the
+    /// unlock opened when Strict Mode and a milliMind passcode protect it.
+    public func loadRoot(_ number: UInt32, read: (KeyAccount) throws -> Data?) throws -> KeyEpoch? {
+        guard let data = try read(.epochRootKey(number)) else { return nil }
+        guard data.count == 32 else { throw KeychainError.invalidItem }
+        return KeyEpoch(number: number, rootKey: SymmetricKey(data: data))
     }
 
     /// Whether this device holds an epoch's root key.

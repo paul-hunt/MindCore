@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+/// The result of reading an incoming envelope (PROJECT.md §6.3).
+public enum EnvelopeReading: Sendable, Equatable {
+    /// Verified and decrypted; `checkpoint` is the author's new position.
+    case record(SyncRecord, checkpoint: SyncCheckpoint)
+    /// Already seen; ignore.
+    case replay
+    /// Earlier envelopes from this author are missing.
+    case gap(expected: UInt64)
+    /// Conflicting history for this author: a security alert.
+    case fork
+    /// The author saw a newer device list than this device has: refresh the
+    /// list and read again.
+    case needsNewerDeviceList
+    case rejected(EnvelopeRejection)
+}

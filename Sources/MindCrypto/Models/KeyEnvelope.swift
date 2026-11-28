@@ -31,10 +31,11 @@ public struct KeyEnvelope: Sendable, Hashable, Codable {
             throw MindCryptoError.invalidPublicKey
         }
         var sender = try HPKE.Sender(recipientKey: publicKey, ciphersuite: ciphersuite, info: info)
+        guard let sessionKey = epoch.sessionKey else { throw MindCryptoError.sessionKeyUnavailable }
         var plaintext = Data()
         plaintext.appendBigEndian(epoch.number)
         epoch.rootKey.withUnsafeBytes { plaintext.append(contentsOf: $0) }
-        epoch.sessionKey.withUnsafeBytes { plaintext.append(contentsOf: $0) }
+        sessionKey.withUnsafeBytes { plaintext.append(contentsOf: $0) }
         let ciphertext = try sender.seal(plaintext, authenticating: associatedData(accountID: accountID, recipientDeviceID: recipient.deviceID, epochNumber: epoch.number))
         return KeyEnvelope(accountID: accountID, recipientDeviceID: recipient.deviceID, epochNumber: epoch.number, encapsulatedKey: sender.encapsulatedKey, ciphertext: ciphertext)
     }

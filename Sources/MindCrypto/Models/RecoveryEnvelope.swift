@@ -30,10 +30,11 @@ public struct RecoveryEnvelope: Sendable, Hashable, Codable {
 
     /// Wraps `epoch` under the recovery secret.
     public static func seal(_ epoch: KeyEpoch, accountID: UUID, with secret: RecoverySecret) throws -> RecoveryEnvelope {
+        guard let sessionKey = epoch.sessionKey else { throw MindCryptoError.sessionKeyUnavailable }
         var plaintext = Data()
         plaintext.appendBigEndian(epoch.number)
         epoch.rootKey.withUnsafeBytes { plaintext.append(contentsOf: $0) }
-        epoch.sessionKey.withUnsafeBytes { plaintext.append(contentsOf: $0) }
+        sessionKey.withUnsafeBytes { plaintext.append(contentsOf: $0) }
         let box = try AES.GCM.seal(
             plaintext,
             using: secret.keyEncryptionKey,
