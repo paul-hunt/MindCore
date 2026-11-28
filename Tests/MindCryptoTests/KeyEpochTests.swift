@@ -43,6 +43,6 @@ struct KeyEpochTests {
         // It can't be wrapped for another device or the recovery envelope.
         let device = try DeviceIdentity.generate(deviceID: UUID(), preferSecureEnclave: false)
         #expect(throws: MindCryptoError.sessionKeyUnavailable) { try KeyEnvelope.seal(background, accountID: UUID(), to: device.publicKeys) }
-        #expect(throws: MindCryptoError.sessionKeyUnavailable) { try RecoveryEnvelope.seal(background, accountID: UUID(), with: .generate()) }
+        #expect(throws: MindCryptoError.sessionKeyUnavailable) { try RecoveryEnvelope.seal(background, to: .make(for: .generate(), accountID: UUID())) }
     }
 }

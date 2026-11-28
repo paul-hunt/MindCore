@@ -114,4 +114,29 @@ struct EnvelopeTests {
         #expect(read(sealed) == .needsNewerDeviceList)
         if case .record = read(sealed, in: newer) {} else { Issue.record("Accepted with the newer list") }
     }
+
+    @Test func afterARotationOldKeysAreRefusedFromAuthorsWhoKnew() throws {
+        // The Mac is removed and the keys rotated to epoch 2.
+        let revoked = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 0, in: list, signer: .device(phone)).list
+        let epoch2 = KeyEpoch.generate(number: 2)
+        let rotated = try DeviceListAuthor.rotateEpoch(to: epoch2, in: revoked, signer: .device(phone)).list
+        #expect(rotated.epochStartSeqs[2] == rotated.head.seq)
+        let keys: (UInt32) -> KeyEpoch? = { $0 == 1 ? epoch : $0 == 2 ? epoch2 : nil }
+
+        // Written under epoch 1 before the phone saw the rotation: fine.
+        let before = try EnvelopeAuthor.seal(record(), accountID: accountID, identity: phone, epoch: epoch, after: nil)
+        guard case .record = EnvelopeReader.read(before.envelope, accountID: accountID, list: rotated, checkpoint: nil, epoch: keys) else {
+            Issue.record("Old envelope from before the rotation should be readable")
+            return
+        }
+        // Under epoch 1 by an author that had seen the rotation: refused.
+        let stale = try EnvelopeAuthor.seal(record(head: rotated.head), accountID: accountID, identity: phone, epoch: epoch, after: before.checkpoint)
+        #expect(EnvelopeReader.read(stale.envelope, accountID: accountID, list: rotated, checkpoint: before.checkpoint, epoch: keys) == .rejected(.staleEpoch))
+        // Under epoch 2: fine.
+        let fresh = try EnvelopeAuthor.seal(record(head: rotated.head), accountID: accountID, identity: phone, epoch: epoch2, after: before.checkpoint)
+        if case .record = EnvelopeReader.read(fresh.envelope, accountID: accountID, list: rotated, checkpoint: before.checkpoint, epoch: keys) {} else {
+            Issue.record("New-epoch envelope should be readable")
+        }
+    }
 }
+

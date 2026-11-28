@@ -137,6 +137,16 @@ public actor MindAPIClient {
         let _: Int = try await call(.postKeyEnvelopes, body: ["envelopes": envelopes], key: "stored")
     }
 
+    /// Earlier epochs locked under newer ones, one per rotation (§5.2).
+    /// Check every epoch inside against the verified device list.
+    public func keyHistory() async throws -> [KeyHistoryEnvelope] {
+        try await call(.keyHistory, key: "history")
+    }
+
+    public func post(_ history: KeyHistoryEnvelope) async throws {
+        let _: Int = try await call(.postKeyHistory, body: ["history": history], key: "stored")
+    }
+
     // MARK: - Recovery envelope (§5.7)
 
     /// Stores the current epoch's keys wrapped under the recovery secret.

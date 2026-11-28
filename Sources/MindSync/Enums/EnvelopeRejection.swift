@@ -12,6 +12,9 @@ public enum EnvelopeRejection: Error, Sendable, Equatable {
     /// The epoch isn't in the verified list, or this device's key for it
     /// doesn't match the list's commitment.
     case unknownEpoch(UInt32)
+    /// Written under an old epoch by an author whose device list already
+    /// had a newer one (§5.2): after a removal, nothing new uses old keys.
+    case staleEpoch
     /// The signature is good but the ciphertext or record doesn't open.
     case unreadable
 }

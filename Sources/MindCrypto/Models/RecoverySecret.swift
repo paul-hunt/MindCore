@@ -23,6 +23,7 @@ public struct RecoverySecret: Sendable {
     /// shipped: changing one would orphan every recovery envelope.
     static let keyEncryptionLabel = "milliMind.v1.recovery-kek"
     static let signingLabel = "milliMind.v1.recovery-signing"
+    static let keyAgreementLabel = "milliMind.v1.recovery-key-agreement"
 
     private let entropy: SymmetricKey
 
@@ -118,6 +119,24 @@ public struct RecoverySecret: Sendable {
         }
         fatalError("No valid P-256 key in 256 HKDF outputs")
     }
+
+    /// Opens recovery envelopes locked to the recovery public key, which any
+    /// trusted device can do without knowing the secret (after rotations).
+    public var keyAgreementKey: P256.KeyAgreement.PrivateKey {
+        for counter in UInt8(0)...UInt8.max {
+            var info = Data(Self.keyAgreementLabel.utf8)
+            info.append(counter)
+            let candidate = HKDF<SHA256>.deriveKey(inputKeyMaterial: entropy, info: info, outputByteCount: 32)
+            if let key = try? P256.KeyAgreement.PrivateKey(rawRepresentation: candidate.withUnsafeBytes { Data($0) }) {
+                return key
+            }
+        }
+        fatalError("No valid P-256 key in 256 HKDF outputs")
+    }
+
+    /// The recovery public key (compressed), certified by the recovery
+    /// signing key in `RecoveryKeyCertificate`.
+    public var keyAgreementPublicKey: Data { keyAgreementKey.publicKey.compressedRepresentation }
 
     /// The recovery signing public key, as recorded in the device list.
     public var signingPublicKey: Data { signingKey.publicKey }

@@ -96,4 +96,10 @@ public struct KeyAccount: RawRepresentable, Hashable, Sendable {
     /// the same keys. Removed as soon as the upload completes; the app never
     /// keeps the recovery secret otherwise (PROJECT.md §5.7).
     public static let pendingSyncSetup = KeyAccount(rawValue: "sync-setup-pending.v1")
+
+    /// A new epoch made for a rotation (removing a device), held until the
+    /// `rotateEpoch` entry, the new key envelopes, key history and recovery
+    /// envelope are all on the server, so an interrupted rotation finishes
+    /// with the same keys.
+    public static let pendingEpoch = KeyAccount(rawValue: "epoch-pending.v1")
 }

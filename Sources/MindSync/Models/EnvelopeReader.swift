@@ -8,7 +8,8 @@ import MindCrypto
 /// is in this device's own verified device list (or was, up to its revocation
 /// cutoff); the signature is the author's; the envelope continues the author's
 /// hash chain; the epoch is in the list and this device's key for it matches
-/// the list's commitment. Only then is anything decrypted.
+/// the list's commitment. Only then is anything decrypted; then the record
+/// must not be under an epoch its author knew was superseded.
 public enum EnvelopeReader {
     /// - Parameters:
     ///   - list: this device's verified device list.
@@ -54,6 +55,9 @@ public enum EnvelopeReader {
             record = try SyncRecord.decode(plaintext)
         } catch {
             return .rejected(.unreadable)
+        }
+        if list.isStale(header.keyEpoch, seenHead: record.deviceListHead) {
+            return .rejected(.staleEpoch)
         }
         if !list.contains(record.deviceListHead) {
             // A head ahead of ours means our list is behind; one at a known

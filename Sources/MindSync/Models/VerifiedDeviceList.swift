@@ -23,6 +23,8 @@ public struct VerifiedDeviceList: Sendable {
     public private(set) var currentEpoch: UInt32
     /// `KeyEpoch.commitment` for every epoch, by number.
     public private(set) var epochCommitments: [UInt32: Data]
+    /// The list position where each epoch began (genesis or its `rotateEpoch`).
+    public private(set) var epochStartSeqs: [UInt32: UInt64] = [1: 1]
     /// A device was revoked and the keys haven't been rotated yet. Until they
     /// are, nothing but another revocation or the rotation may be appended,
     /// and no new content should be written (§5.2).
@@ -128,6 +130,7 @@ public struct VerifiedDeviceList: Sendable {
             else { throw .invalidEntry(seq: seq) }
             next.currentEpoch = number
             next.epochCommitments[number] = commitment
+            next.epochStartSeqs[number] = seq
             next.needsEpochRotation = false
 
         case .rotateRecovery:
@@ -147,6 +150,13 @@ public struct VerifiedDeviceList: Sendable {
     public func contains(_ head: DeviceListHead) -> Bool {
         guard head.seq >= 1, head.seq <= UInt64(entryHashes.count) else { return false }
         return entryHashes[Int(head.seq - 1)] == head.entryHash
+    }
+
+    /// Whether an author who had seen `head` should already have been
+    /// writing under a newer epoch than `epoch` (PROJECT.md §5.2): its record
+    /// under the old epoch is then refused.
+    public func isStale(_ epoch: UInt32, seenHead head: DeviceListHead) -> Bool {
+        epochStartSeqs.contains { $0.key > epoch && $0.value <= head.seq }
     }
 
     /// The public keys of `deviceID` if it is trusted now.

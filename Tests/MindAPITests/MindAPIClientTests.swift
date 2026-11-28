@@ -289,7 +289,7 @@ struct MindAPIClientTests {
     }
 
     @Test func storesAndFetchesTheRecoveryEnvelope() async throws {
-        let envelope = try RecoveryEnvelope.seal(.generate(number: 1), accountID: accountID, with: .generate())
+        let envelope = try RecoveryEnvelope.seal(.generate(number: 1), to: .make(for: .generate(), accountID: accountID))
         let envelopeJSON = String(decoding: try JSONEncoder.mindAPI.encode(envelope), as: UTF8.self)
         let transport = FakeTransport { request, _ in
             request.httpMethod == "POST" ? (201, #"{"stored":1}"#, [:]) : (200, #"{"envelope":\#(envelopeJSON)}"#, [:])
@@ -300,7 +300,7 @@ struct MindAPIClientTests {
         let request = try #require(await transport.requests.first)
         #expect(request.url?.path() == "/v1/backup/recovery-envelope")
         let sent = try #require(Self.json(request)["envelope"] as? [String: Any])
-        #expect(Set(sent.keys) == ["accountID", "epochNumber", "sealedBox"])
+        #expect(Set(sent.keys) == ["accountID", "epochNumber", "sealedBox", "encapsulatedKey", "certificate"])
         #expect(sent["epochNumber"] as? Int == 1)
         #expect(sent["sealedBox"] as? String == envelope.sealedBox.base64EncodedString())
         #expect(try await api.recoveryEnvelope() == envelope)

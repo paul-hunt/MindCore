@@ -101,43 +101,90 @@ struct RecoverySecretTests {
 struct RecoveryEnvelopeTests {
     let accountID = UUID()
 
-    @Test func theRecoverySecretOpensIt() throws {
+    @Test func anyDeviceLocksANewEpochThatOnlyTheWordsOpen() throws {
         let secret = RecoverySecret.generate()
-        let epoch = KeyEpoch.generate(number: 1)
-        let envelope = try RecoveryEnvelope.seal(epoch, accountID: accountID, with: secret)
-        #expect(envelope.epochNumber == 1)
+        // Made once, by the device holding the secret.
+        let certificate = try RecoveryKeyCertificate.make(for: secret, accountID: accountID)
+        #expect(certificate.isValid(recoverySigningPublicKey: secret.signingPublicKey, accountID: accountID))
+
+        // Later, another device rotates without knowing the words.
+        let epoch = KeyEpoch.generate(number: 2)
+        let envelope = try RecoveryEnvelope.seal(epoch, to: certificate)
+        #expect(envelope.epochNumber == 2 && envelope.certificate == certificate)
 
         // A person types their words on a new device.
-        let typed = try RecoverySecret(words: secret.words)
-        let opened = try envelope.open(with: typed)
-        #expect(opened.number == 1)
+        let opened = try envelope.open(with: try RecoverySecret(words: secret.words))
         #expect(opened.commitment == epoch.commitment)
-        #expect(opened.key(for: .journalRecords) == epoch.key(for: .journalRecords))
         #expect(opened.key(for: .sessionRecords) == epoch.key(for: .sessionRecords))
+        #expect(throws: MindCryptoError.invalidRecoveryEnvelope) { try envelope.open(with: .generate()) }
+    }
+
+    @Test func aSubstitutedRecoveryKeyIsCaught() throws {
+        let secret = RecoverySecret.generate()
+        let impostor = RecoverySecret.generate()
+        // The server swaps in a key it controls, "signed" by its own key.
+        let forged = try RecoveryKeyCertificate.make(for: impostor, accountID: accountID)
+        #expect(!forged.isValid(recoverySigningPublicKey: secret.signingPublicKey, accountID: accountID))
+        // The right key, moved to another account.
+        let real = try RecoveryKeyCertificate.make(for: secret, accountID: accountID)
+        #expect(!real.isValid(recoverySigningPublicKey: secret.signingPublicKey, accountID: UUID()))
+        // The right signature over a different key.
+        let swapped = RecoveryKeyCertificate(accountID: accountID, keyAgreementPublicKey: impostor.keyAgreementPublicKey, signature: real.signature)
+        #expect(!swapped.isValid(recoverySigningPublicKey: secret.signingPublicKey, accountID: accountID))
+    }
+
+    @Test func versionOneEnvelopesFromTheFirstBuildsStillOpen() throws {
+        let secret = RecoverySecret.generate()
+        let epoch = KeyEpoch.generate(number: 1)
+        let envelope = try RecoveryEnvelope.sealVersion1(epoch, accountID: accountID, with: secret)
+        #expect(envelope.encapsulatedKey == nil && envelope.certificate == nil)
+        #expect(try envelope.open(with: try RecoverySecret(words: secret.words)).commitment == epoch.commitment)
     }
 
     @Test func nothingElseOpensIt() throws {
         let secret = RecoverySecret.generate()
-        let envelope = try RecoveryEnvelope.seal(.generate(number: 2), accountID: accountID, with: secret)
-
-        #expect(throws: MindCryptoError.invalidRecoveryEnvelope) { try envelope.open(with: .generate()) }
+        let envelope = try RecoveryEnvelope.seal(.generate(number: 2), to: .make(for: secret, accountID: accountID))
         // Relabelled to another account or epoch by the server.
-        let moved = RecoveryEnvelope(accountID: UUID(), epochNumber: 2, sealedBox: envelope.sealedBox)
+        let moved = RecoveryEnvelope(accountID: UUID(), epochNumber: 2, sealedBox: envelope.sealedBox, encapsulatedKey: envelope.encapsulatedKey)
         #expect(throws: MindCryptoError.invalidRecoveryEnvelope) { try moved.open(with: secret) }
-        let renumbered = RecoveryEnvelope(accountID: accountID, epochNumber: 3, sealedBox: envelope.sealedBox)
+        let renumbered = RecoveryEnvelope(accountID: accountID, epochNumber: 3, sealedBox: envelope.sealedBox, encapsulatedKey: envelope.encapsulatedKey)
         #expect(throws: MindCryptoError.invalidRecoveryEnvelope) { try renumbered.open(with: secret) }
         var tampered = envelope.sealedBox
         tampered[tampered.count - 1] ^= 1
         #expect(throws: MindCryptoError.invalidRecoveryEnvelope) {
-            try RecoveryEnvelope(accountID: accountID, epochNumber: 2, sealedBox: tampered).open(with: secret)
+            try RecoveryEnvelope(accountID: accountID, epochNumber: 2, sealedBox: tampered, encapsulatedKey: envelope.encapsulatedKey).open(with: secret)
         }
     }
 
     @Test func itNeverContainsTheKeysInTheClear() throws {
         let epoch = KeyEpoch.generate(number: 1)
-        let envelope = try RecoveryEnvelope.seal(epoch, accountID: accountID, with: .generate())
-        let root = epoch.rootKey.withUnsafeBytes { Data($0) }
-        #expect(envelope.sealedBox.range(of: root) == nil)
+        let envelope = try RecoveryEnvelope.seal(epoch, to: .make(for: .generate(), accountID: accountID))
+        #expect(envelope.sealedBox.range(of: epoch.rootKeyMaterial) == nil)
+    }
+}
+
+struct KeyHistoryEnvelopeTests {
+    let accountID = UUID()
+
+    @Test func theNewEpochUnlocksEveryEarlierOne() throws {
+        let one = KeyEpoch.generate(number: 1), two = KeyEpoch.generate(number: 2), three = KeyEpoch.generate(number: 3)
+        let history = try KeyHistoryEnvelope.seal([two, one], under: three, accountID: accountID)
+        #expect(history.epochNumber == 3)
+        // A device added after the rotation has only epoch 3, background-loaded.
+        let background = KeyEpoch(number: 3, rootKey: SymmetricKey(data: three.rootKeyMaterial))
+        let earlier = try history.open(with: background)
+        #expect(earlier.map(\.number) == [1, 2])
+        #expect(earlier.map(\.commitment) == [one.commitment, two.commitment])
+        #expect(earlier[1].key(for: .sessionRecords) == two.key(for: .sessionRecords))
+    }
+
+    @Test func onlyThatEpochOpensItAndItCantBeMoved() throws {
+        let history = try KeyHistoryEnvelope.seal([.generate(number: 1)], under: .generate(number: 2), accountID: accountID)
+        #expect(throws: MindCryptoError.invalidKeyEnvelope) { try history.open(with: .generate(number: 2)) }
+        let moved = KeyHistoryEnvelope(accountID: UUID(), epochNumber: 2, sealedBox: history.sealedBox)
+        #expect(throws: MindCryptoError.invalidKeyEnvelope) { try moved.open(with: .generate(number: 2)) }
+        // An epoch can't hide a later one inside.
+        #expect(throws: MindCryptoError.invalidKeyEnvelope) { try KeyHistoryEnvelope.seal([.generate(number: 3)], under: .generate(number: 2), accountID: accountID) }
     }
 }
 

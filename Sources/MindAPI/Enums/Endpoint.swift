@@ -15,6 +15,8 @@ public enum Endpoint: Sendable, Hashable {
     case closePairingRequest(requestID: UUID)
     case keyEnvelopes
     case postKeyEnvelopes
+    case keyHistory
+    case postKeyHistory
     case push
     case pull(after: UInt64, limit: Int)
     case heads
@@ -28,7 +30,7 @@ public enum Endpoint: Sendable, Hashable {
 
     public var method: HTTPMethod {
         switch self {
-        case .deviceList, .pairingMessages, .keyEnvelopes, .pull, .heads, .entitlements, .recoveryEnvelope:
+        case .deviceList, .pairingMessages, .keyEnvelopes, .keyHistory, .pull, .heads, .entitlements, .recoveryEnvelope:
             .get
         case .closePairingRequest:
             .delete
@@ -62,6 +64,7 @@ public enum Endpoint: Sendable, Hashable {
         case .pairingMessages(let id, _), .postPairingMessage(let id): "/v1/pairing/requests/\(id.uuidString.lowercased())/messages"
         case .closePairingRequest(let id): "/v1/pairing/requests/\(id.uuidString.lowercased())"
         case .keyEnvelopes, .postKeyEnvelopes: "/v1/keys/envelopes"
+        case .keyHistory, .postKeyHistory: "/v1/keys/history"
         case .push: "/v1/sync/push"
         case .pull: "/v1/sync/pull"
         case .heads: "/v1/sync/heads"
