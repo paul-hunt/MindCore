@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+import Foundation
+import LocalAuthentication
+import Security
+
+/// Stores key material in the keychain according to its tier (PROJECT.md §5.6).
+///
+/// - Background tier: `AfterFirstUnlockThisDeviceOnly`, readable by background work.
+/// - Strict tier: `WhenUnlockedThisDeviceOnly` plus user-presence access control,
+///   so reading requires Face ID / Touch ID / passcode; bypassing the app's lock
+///   screen does not yield the key.
+///
+/// Every item uses the data protection keychain, is never synchronized through
+/// iCloud Keychain, and never leaves this device in backups.
+public struct KeychainStore: Sendable {
+    public let service: String
+
+    public init(service: String = KeychainQuery.service) {
+        self.service = service
+    }
+
+    /// Adds key material. Fails with `.duplicateItem` rather than overwrite.
+    public func add(_ data: Data, account: KeyAccount, tier: KeyTier) throws {
+        try add(data, account: account, protection: KeyProtection(tier))
+    }
+
+    /// Adds key material with a specific protection. Fails with
+    /// `.duplicateItem` rather than overwrite.
+    ///
+    /// - Parameter context: for `.appPassword`, a context whose credential is
+    ///   the milliMind passcode the item will be bound to.
+    public func add(_ data: Data, account: KeyAccount, protection: KeyProtection, context: LAContext? = nil) throws {
+        var attributes = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
+        attributes[kSecValueData as String] = data
+        try apply(protection, to: &attributes)
+        if let context {
+            attributes[kSecUseAuthenticationContext as String] = context
+        }
+        let status = SecItemAdd(attributes as CFDictionary, nil)
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+    }
+
+    /// Changes an item's protection in place, in one keychain operation, so
+    /// the key is never deleted and re-added and can't be lost part-way.
+    ///
+    /// - Parameter context: must satisfy the item's *current* protection
+    ///   (already evaluated, or carrying the current milliMind passcode). For a
+    ///   new `.appPassword` protection, its credential is the new passcode.
+    public func updateProtection(account: KeyAccount, to protection: KeyProtection, context: LAContext?) throws {
+        var query = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
+        if let context {
+            query[kSecUseAuthenticationContext as String] = context
+        }
+        var changes: [String: Any] = [:]
+        try apply(protection, to: &changes)
+        let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+    }
+
+    private func apply(_ protection: KeyProtection, to attributes: inout [String: Any]) throws {
+        if protection.accessControlFlags != nil {
+            guard let accessControl = protection.accessControl() else {
+                throw KeychainError.unexpectedStatus(errSecParam)
+            }
+            attributes[kSecAttrAccessControl as String] = accessControl
+        } else {
+            attributes[kSecAttrAccessible as String] = protection.accessibility
+        }
+    }
+
+    /// Reads key material, or `nil` if there is none.
+    ///
+    /// - Parameter context: An authentication context for strict-tier items, e.g.
+    ///   one already evaluated by the app lock, or one with
+    ///   `interactionNotAllowed = true` for background work.
+    public func read(account: KeyAccount, context: LAContext? = nil) throws -> Data? {
+        var query = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        if let context {
+            query[kSecUseAuthenticationContext as String] = context
+        }
+
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            guard let data = result as? Data else { throw KeychainError.invalidItem }
+            return data
+        case errSecItemNotFound:
+            return nil
+        default:
+            throw KeychainError(status: status)
+        }
+    }
+
+    /// Whether an item exists, without reading it and without ever showing an
+    /// authentication prompt (an access-controlled item reports "interaction
+    /// not allowed", which still means it exists).
+    public func exists(account: KeyAccount) throws -> Bool {
+        var query = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[kSecUseAuthenticationContext as String] = context
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        switch status {
+        case errSecSuccess, errSecInteractionNotAllowed:
+            return true
+        case errSecItemNotFound:
+            return false
+        default:
+            throw KeychainError(status: status)
+        }
+    }
+
+    /// Stores a background-tier value, replacing any existing one in a single
+    /// keychain operation, so a value that changes (such as sync tokens) is
+    /// never briefly missing.
+    public func replace(_ data: Data, account: KeyAccount) throws {
+        let query = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
+        var changes: [String: Any] = [kSecValueData as String: data]
+        try apply(.background, to: &changes)
+        switch SecItemUpdate(query as CFDictionary, changes as CFDictionary) {
+        case errSecSuccess:
+            return
+        case errSecItemNotFound:
+            do {
+                try add(data, account: account, tier: .background)
+            } catch KeychainError.duplicateItem {
+                // Added by someone else in between: update theirs.
+                let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+                guard status == errSecSuccess else { throw KeychainError(status: status) }
+            }
+        case let status:
+            throw KeychainError(status: status)
+        }
+    }
+
+    /// Deletes key material. Succeeds if there was none.
+    public func delete(account: KeyAccount) throws {
+        let query = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError(status: status)
+        }
+    }
+
+    /// Returns the existing key, or generates `byteCount` random bytes, stores
+    /// them, and returns them. Safe if two callers race to create the key.
+    public func loadOrCreateKey(account: KeyAccount, tier: KeyTier, byteCount: Int = 32, context: LAContext? = nil) throws -> Data {
+        if let existing = try read(account: account, context: context) {
+            return existing
+        }
+        let key = try Self.randomBytes(count: byteCount)
+        do {
+            try add(key, account: account, tier: tier)
+            return key
+        } catch KeychainError.duplicateItem {
+            guard let winner = try read(account: account, context: context) else { throw KeychainError.invalidItem }
+            return winner
+        }
+    }
+
+    /// Cryptographically secure random bytes from the system generator.
+    static func randomBytes(count: Int) throws -> Data {
+        var bytes = [UInt8](repeating: 0, count: count)
+        let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        guard status == errSecSuccess else { throw KeychainError.randomGenerationFailed(status) }
+        return Data(bytes)
+    }
+}

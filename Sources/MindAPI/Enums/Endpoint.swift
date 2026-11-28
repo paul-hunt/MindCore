@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+import Foundation
+
+/// Every endpoint the client may call (PROJECT.md §6.1). There are no others.
+public enum Endpoint: Sendable, Hashable {
+    case appleExchange
+    case refresh
+    case deviceList(after: UInt64)
+    case appendDeviceListEntry
+    case createPairingRequest
+    case pairingMessages(requestID: UUID, after: Int)
+    case postPairingMessage(requestID: UUID)
+    case closePairingRequest(requestID: UUID)
+    case keyEnvelopes
+    case postKeyEnvelopes
+    case push
+    case pull(after: UInt64, limit: Int)
+    case heads
+    case claimJob
+    case completeJob(id: UUID)
+    case releaseJob(id: UUID)
+    case entitlements
+    case reportTransaction
+    case recoveryEnvelope
+
+    public var method: HTTPMethod {
+        switch self {
+        case .deviceList, .pairingMessages, .keyEnvelopes, .pull, .heads, .entitlements:
+            .get
+        case .closePairingRequest:
+            .delete
+        default:
+            .post
+        }
+    }
+
+    /// Whether sending it twice can't repeat its effect, so it may be retried
+    /// after a lost reply. GETs and DELETEs; pushes, device-list entries and
+    /// key envelopes and App Store transactions, which the server accepts
+    /// again by content; pairing
+    /// calls and the refresh, which carry an `Idempotency-Key` or are
+    /// covered by the server's retry window. Not the Apple exchange: its
+    /// nonce works once.
+    public var isRetrySafe: Bool {
+        switch self {
+        case .appleExchange, .claimJob, .completeJob, .releaseJob, .recoveryEnvelope:
+            false
+        default:
+            true
+        }
+    }
+
+    public var path: String {
+        switch self {
+        case .appleExchange: "/v1/auth/apple/exchange"
+        case .refresh: "/v1/auth/refresh"
+        case .deviceList, .appendDeviceListEntry: "/v1/devices/list"
+        case .createPairingRequest: "/v1/pairing/requests"
+        case .pairingMessages(let id, _), .postPairingMessage(let id): "/v1/pairing/requests/\(id.uuidString.lowercased())/messages"
+        case .closePairingRequest(let id): "/v1/pairing/requests/\(id.uuidString.lowercased())"
+        case .keyEnvelopes, .postKeyEnvelopes: "/v1/keys/envelopes"
+        case .push: "/v1/sync/push"
+        case .pull: "/v1/sync/pull"
+        case .heads: "/v1/sync/heads"
+        case .claimJob: "/v1/jobs/claim"
+        case .completeJob(let id): "/v1/jobs/\(id.uuidString.lowercased())/complete"
+        case .releaseJob(let id): "/v1/jobs/\(id.uuidString.lowercased())/release"
+        case .entitlements: "/v1/entitlements"
+        case .reportTransaction: "/v1/entitlements/transactions"
+        case .recoveryEnvelope: "/v1/backup/recovery-envelope"
+        }
+    }
+
+    public var queryItems: [URLQueryItem] {
+        switch self {
+        case .deviceList(let after):
+            [URLQueryItem(name: "after", value: String(after))]
+        case .pairingMessages(_, let after):
+            [URLQueryItem(name: "after", value: String(after))]
+        case .pull(let after, let limit):
+            [URLQueryItem(name: "after", value: String(after)), URLQueryItem(name: "limit", value: String(limit))]
+        default:
+            []
+        }
+    }
+}

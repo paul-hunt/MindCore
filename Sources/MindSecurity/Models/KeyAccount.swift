@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+/// A keychain account name for one piece of key material.
+///
+/// Raw values are stored in the keychain; never rename or reuse one.
+public struct KeyAccount: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    /// The copy of this item opened by the milliMind passcode (§5.6). With a
+    /// passcode set, a protected item has two copies: this one, protected by
+    /// the passcode alone, and the main one, protected by biometrics alone.
+    public var passcodeCopy: KeyAccount {
+        KeyAccount(rawValue: rawValue + ".passcode")
+    }
+
+    /// The local SQLCipher database key (PROJECT.md §5.8).
+    public static let databaseKey = KeyAccount(rawValue: "database-key.v1")
+
+    /// This install's device ID (a random UUID string). Not secret, but kept in the
+    /// keychain as `ThisDeviceOnly` so a restored backup or Quick Start never
+    /// gives two devices the same ID (their hash chains would collide, §6.3).
+    /// Created together with the database key and replaced with it.
+    public static let deviceID = KeyAccount(rawValue: "device-id.v1")
+
+    /// Quick Capture inbox public key (X25519), PROJECT.md §2.4. Background
+    /// tier, so a locked app can seal captures to it.
+    public static let captureInboxPublicKey = KeyAccount(rawValue: "capture-inbox-public.v1")
+
+    /// Quick Capture inbox private key. Stored at the same tier as the database
+    /// key and read only to import captures after unlock; the locked capture
+    /// path never reads it.
+    public static let captureInboxPrivateKey = KeyAccount(rawValue: "capture-inbox-private.v1")
+
+    /// The app-lock item (PROJECT.md §2.2, §5.6): random bytes at the strict
+    /// tier. Unlocking means reading it, so the keychain, not the app's UI,
+    /// decides whether authentication succeeded. Its existence is what turns
+    /// the lock on, so a restored or edited preference can't turn it off.
+    public static let appLock = KeyAccount(rawValue: "app-lock.v1")
+
+    /// Present when Strict Mode is on (PROJECT.md §5.6): the database key and
+    /// inbox private key then need the same authentication as the lock. A
+    /// marker only; deleting it can't weaken the keys, whose protection lives
+    /// on the keys themselves.
+    public static let strictModeMarker = KeyAccount(rawValue: "strict-mode.v1")
+
+    /// Present when the milliMind passcode is set, so the unlock screen offers
+    /// it. As above, the protection itself lives on the protected items.
+    public static let appPasscodeMarker = KeyAccount(rawValue: "app-passcode.v1")
+
+    /// This device's identity keys (PROJECT.md §5.2): the signing and
+    /// key-agreement private keys as one item, so neither can exist without
+    /// the other. Secure Enclave keys are stored as the enclave's encrypted
+    /// handle. Background tier: sync signs and receives key envelopes while
+    /// the app is in the background. Created when sync is turned on or
+    /// pairing starts, and replaced with the device ID.
+    public static let deviceIdentity = KeyAccount(rawValue: "device-identity.v1")
+
+    /// This device's sync session (PROJECT.md §5.3): the account ID and the
+    /// access and refresh tokens, as JSON. Background tier, so sync can renew
+    /// them in the background. The tokens reach ciphertext only, never keys.
+    /// Removed on sign-out, when the server ends the session, and with the
+    /// device ID, to which the session is bound.
+    public static let syncSession = KeyAccount(rawValue: "sync-session.v1")
+
+    /// The Sign in with Apple user identifier for this app, kept only so the
+    /// app can ask Apple whether the person revoked milliMind's access, and
+    /// sign out if they did. Never sent anywhere.
+    public static let appleUserID = KeyAccount(rawValue: "apple-user.v1")
+}

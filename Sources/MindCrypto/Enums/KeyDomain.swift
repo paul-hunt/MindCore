@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+/// Domain-separation labels for keys derived from an epoch key (PROJECT.md §5.2).
+///
+/// Each label is fixed forever once shipped. Add new cases; never rename or reuse one.
+public enum KeyDomain: String, Sendable, CaseIterable {
+    case journalRecords = "milliMind.v1.journal-records"
+    case derivedRecords = "milliMind.v1.derived-records"
+    case deviceListDetails = "milliMind.v1.device-list-details"
+    case checkpoints = "milliMind.v1.checkpoints"
+    case jobKeys = "milliMind.v1.job-keys"
+    case keyHistory = "milliMind.v1.key-history"
+    case sessionRecords = "milliMind.v1.session-records"
+    case keyCommitment = "milliMind.v1.key-commitment"
+}

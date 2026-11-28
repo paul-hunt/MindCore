@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+import Foundation
+import MindCrypto
+import MindSync
+
+/// The sync service client (PROJECT.md §6.1): the only code in milliMind that
+/// talks to a server.
+///
+/// - **Tokens.** Each call carries the access token, renewed a minute before
+///   it expires. A 401 renews it once and retries. Renewals are shared, so
+///   concurrent calls never spend the same refresh token twice (the server
+///   treats that as theft and ends the session).
+/// - **Session ends.** When the server refuses the refresh token, or says
+///   this device was removed, the stored session is deleted and calls throw
+///   `.sessionEnded` until the person signs in again.
+/// - **Retries.** Calls that are safe to repeat (`Endpoint.isRetrySafe`) are
+///   retried after network failures, 5xx and 429, with jittered backoff.
+///   Every POST carries an `Idempotency-Key` that stays the same across its
+///   retries.
+/// - **Allowlist.** Requests are built only from `Endpoint` against
+///   `APIConfiguration`, and the transport checks the host again.
+public actor MindAPIClient {
+    /// Renew the access token this long before it expires.
+    static let refreshMargin: TimeInterval = 60
+
+    public nonisolated let configuration: APIConfiguration
+    private let credentials: any APICredentialStore
+    private let transport: any HTTPTransport
+    private let retry: RetryPolicy
+    private let now: @Sendable () -> Date
+
+    private var session: APISession?
+    private var hasLoaded = false
+    private var renewal: Task<APISession, any Error>?
+
+    public init(
+        configuration: APIConfiguration = .production,
+        credentials: any APICredentialStore,
+        transport: any HTTPTransport = URLSessionTransport(),
+        retry: RetryPolicy = .standard,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.configuration = configuration
+        self.credentials = credentials
+        self.transport = transport
+        self.retry = retry
+        self.now = now
+    }
+
+    // MARK: - Session
+
+    /// The signed-in account, if any.
+    public func accountID() throws -> UUID? {
+        try currentSession()?.accountID
+    }
+
+    /// Exchanges a Sign in with Apple identity token for a session.
+    ///
+    /// - Parameters:
+    ///   - identityToken: the credential's `identityToken`, as UTF-8 text.
+    ///   - rawNonce: the nonce whose SHA-256 (hex) went in the Apple request.
+    ///     The server checks it and accepts it only once.
+    ///   - deviceID: this install's device ID; the session is bound to it.
+    /// - Returns: the account ID.
+    @discardableResult
+    public func signIn(identityToken: String, rawNonce: String, deviceID: UUID) async throws -> UUID {
+        let body = try JSONEncoder.mindAPI.encode([
+            "identityToken": identityToken,
+            "nonce": rawNonce,
+            "deviceID": deviceID.uuidString.lowercased(),
+        ])
+        let (data, response) = try await send(.appleExchange, body: body, authorized: false)
+        let tokens = try decode(TokenResponse.self, from: data)
+        guard let accountID = tokens.accountID else { throw MindAPIError.invalidResponse }
+        let session = makeSession(accountID: accountID, tokens: tokens, response: response)
+        try credentials.save(session)
+        renewal?.cancel()
+        renewal = nil
+        self.session = session
+        hasLoaded = true
+        return accountID
+    }
+
+    /// Forgets the session on this device.
+    public func signOut() throws {
+        renewal?.cancel()
+        renewal = nil
+        session = nil
+        hasLoaded = true
+        try credentials.clear()
+    }
+
+    // MARK: - Device list (§5.4)
+
+    public func deviceList(after seq: UInt64 = 0) async throws -> DeviceListPage {
+        try await call(.deviceList(after: seq))
+    }
+
+    /// Appends a signed entry; returns the new head. Sending the same entry
+    /// again is accepted.
+    public func append(_ entry: DeviceListEntry) async throws -> DeviceListHead {
+        try await call(.appendDeviceListEntry, body: ["entry": entry], key: "head")
+    }
+
+    // MARK: - Pairing relay (§5.5)
+
+    public func createPairingRequest() async throws -> PairingTicket {
+        try await call(.createPairingRequest)
+    }
+
+    /// The other device's messages after `index`.
+    public func pairingMessages(requestID: UUID, after index: Int = 0) async throws -> [RelayedPairingMessage] {
+        try await call(.pairingMessages(requestID: requestID, after: index), key: "messages")
+    }
+
+    /// Posts `PairingChannel` ciphertext; returns its index.
+    @discardableResult
+    public func postPairingMessage(_ message: Data, requestID: UUID) async throws -> Int {
+        try await call(.postPairingMessage(requestID: requestID), body: ["message": message], key: "index")
+    }
+
+    public func closePairingRequest(requestID: UUID) async throws {
+        _ = try await send(.closePairingRequest(requestID: requestID), body: nil, authorized: true)
+    }
+
+    // MARK: - Key envelopes (§5.2)
+
+    /// Epoch keys wrapped to this device. Check each against the epoch
+    /// commitments in the verified device list before using it.
+    public func keyEnvelopes() async throws -> [KeyEnvelope] {
+        try await call(.keyEnvelopes, key: "envelopes")
+    }
+
+    public func post(_ envelopes: [KeyEnvelope]) async throws {
+        let _: Int = try await call(.postKeyEnvelopes, body: ["envelopes": envelopes], key: "stored")
+    }
+
+    // MARK: - Sync (§6.4)
+
+    /// Pushes one batch, all or nothing. Pushing it again returns the same
+    /// `serverSeq`s.
+    public func push(_ envelopes: [SyncEnvelope]) async throws -> [AcceptedEnvelope] {
+        try await call(.push, body: ["envelopes": envelopes], key: "accepted")
+    }
+
+    public func pull(after cursor: UInt64, limit: Int = 200) async throws -> PullPage {
+        try await call(.pull(after: cursor, limit: limit))
+    }
+
+    public func heads() async throws -> [AuthorHead] {
+        try await call(.heads, key: "heads")
+    }
+
+    public func entitlements() async throws -> EntitlementStatus {
+        try await call(.entitlements)
+    }
+
+    /// Sends the App Store's signed transaction, and its renewal info when
+    /// there is some, so the server can check the subscription with Apple's
+    /// signature rather than trusting the app (§11). Links the subscription to
+    /// this account.
+    public func reportTransaction(_ signedTransaction: String, renewalInfo signedRenewalInfo: String?) async throws -> EntitlementStatus {
+        var body = ["signedTransaction": signedTransaction]
+        body["signedRenewalInfo"] = signedRenewalInfo
+        let (data, _) = try await send(.reportTransaction, body: try JSONEncoder.mindAPI.encode(body), authorized: true)
+        return try decode(EntitlementStatus.self, from: data)
+    }
+
+    // MARK: - Calls
+
+    private func call<Response: Decodable>(_ endpoint: Endpoint) async throws -> Response {
+        let (data, _) = try await send(endpoint, body: nil, authorized: true)
+        return try decode(Response.self, from: data)
+    }
+
+    /// A call whose response is `{ key: Response }`.
+    private func call<Response: Decodable>(_ endpoint: Endpoint, key: String) async throws -> Response {
+        let (data, _) = try await send(endpoint, body: nil, authorized: true)
+        return try unwrap(Response.self, key: key, from: data)
+    }
+
+    /// A call with a `{ name: value }` body whose response is `{ key: Response }`.
+    private func call<Body: Encodable, Response: Decodable>(_ endpoint: Endpoint, body: [String: Body], key: String) async throws -> Response {
+        let (data, _) = try await send(endpoint, body: try JSONEncoder.mindAPI.encode(body), authorized: true)
+        return try unwrap(Response.self, key: key, from: data)
+    }
+
+    /// Sends a call, with its token, renewals and retries.
+    private func send(_ endpoint: Endpoint, body: Data?, authorized: Bool) async throws -> (Data, HTTPURLResponse) {
+        // One key for every attempt of this call, so a retry is recognised.
+        let idempotencyKey = endpoint.method == .post ? UUID().uuidString.lowercased() : nil
+        var attempt = 0
+        var renewedAfterRefusal = false
+
+        while true {
+            try Task.checkCancellation()
+            attempt += 1
+            var request = configuration.request(for: endpoint)
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let body {
+                request.httpBody = body
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            if let idempotencyKey {
+                request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+            }
+            var accessToken: String?
+            if authorized {
+                let token = try await validAccessToken()
+                accessToken = token
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+
+            let data: Data
+            let response: HTTPURLResponse
+            do {
+                (data, response) = try await transport.send(request)
+            } catch let error as URLError {
+                switch error.code {
+                case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
+                    throw MindAPIError.offline
+                case .cancelled:
+                    throw CancellationError()
+                default:
+                    guard endpoint.isRetrySafe, attempt < retry.maxAttempts else { throw MindAPIError.network }
+                    try await retry.sleep(retry.delay(after: attempt, retryAfter: nil))
+                    continue
+                }
+            }
+
+            let status = response.statusCode
+            if (200..<300).contains(status) {
+                return (data, response)
+            }
+            let code = (try? JSONDecoder.mindAPI.decode(ErrorBody.self, from: data))?.error ?? "http_\(status)"
+            switch status {
+            case 401 where authorized:
+                if code == "device_revoked" {
+                    try endSession()
+                    throw MindAPIError.sessionEnded(reason: code)
+                }
+                guard !renewedAfterRefusal, let accessToken else {
+                    throw MindAPIError.server(status: status, code: code)
+                }
+                // The token may have expired in flight, or the clock is off: renew once.
+                renewedAfterRefusal = true
+                _ = try await renewedSession(replacing: accessToken)
+                attempt -= 1
+            case 402:
+                throw MindAPIError.subscriptionRequired
+            case 429, 500...599:
+                guard endpoint.isRetrySafe, attempt < retry.maxAttempts, status != 501 else {
+                    throw MindAPIError.server(status: status, code: code)
+                }
+                try await retry.sleep(retry.delay(after: attempt, retryAfter: Self.retryAfter(response)))
+            default:
+                throw MindAPIError.server(status: status, code: code)
+            }
+        }
+    }
+
+    // MARK: - Tokens
+
+    private func currentSession() throws -> APISession? {
+        if !hasLoaded {
+            session = try credentials.load()
+            hasLoaded = true
+        }
+        return session
+    }
+
+    private func validAccessToken() async throws -> String {
+        guard let session = try currentSession() else { throw MindAPIError.notSignedIn }
+        if session.accessTokenExpiresAt.timeIntervalSince(now()) > Self.refreshMargin {
+            return session.accessToken
+        }
+        return try await renewedSession(replacing: session.accessToken).accessToken
+    }
+
+    /// A session newer than the one holding `accessToken`, renewing it if no
+    /// other call has already. Concurrent callers share one renewal.
+    private func renewedSession(replacing accessToken: String) async throws -> APISession {
+        guard let current = try currentSession() else { throw MindAPIError.notSignedIn }
+        if current.accessToken != accessToken, current.accessTokenExpiresAt.timeIntervalSince(now()) > Self.refreshMargin {
+            return current
+        }
+        if let renewal {
+            return try await renewal.value
+        }
+        let task = Task { try await self.renew(current) }
+        renewal = task
+        defer {
+            if renewal == task { renewal = nil }
+        }
+        return try await task.value
+    }
+
+    private func renew(_ old: APISession) async throws -> APISession {
+        let body = try JSONEncoder.mindAPI.encode(["refreshToken": old.refreshToken])
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await send(.refresh, body: body, authorized: false)
+        } catch MindAPIError.server(let status, let code) where status == 401 {
+            if session?.refreshToken == old.refreshToken { try endSession() }
+            throw MindAPIError.sessionEnded(reason: code)
+        }
+        // Signed out, or signed in again, while this was in flight.
+        guard session?.refreshToken == old.refreshToken else { throw MindAPIError.notSignedIn }
+        let renewed = makeSession(accountID: old.accountID, tokens: try decode(TokenResponse.self, from: data), response: response)
+        try credentials.save(renewed)
+        session = renewed
+        return renewed
+    }
+
+    private func endSession() throws {
+        session = nil
+        hasLoaded = true
+        try credentials.clear()
+    }
+
+    /// The expiry by this device's clock: the token's lifetime, measured from
+    /// the server's `Date`, added to now. A device clock that is off can't make
+    /// every call renew, or keep an expired token.
+    private func makeSession(accountID: UUID, tokens: TokenResponse, response: HTTPURLResponse) -> APISession {
+        var expiresAt = tokens.accessTokenExpiresAt
+        if let dateHeader = response.value(forHTTPHeaderField: "Date"), let serverNow = Self.httpDate(dateHeader) {
+            let lifetime = min(max(tokens.accessTokenExpiresAt.timeIntervalSince(serverNow), 0), 15 * 60)
+            expiresAt = now().addingTimeInterval(lifetime)
+        }
+        return APISession(accountID: accountID, accessToken: tokens.accessToken, accessTokenExpiresAt: expiresAt, refreshToken: tokens.refreshToken)
+    }
+
+    // MARK: - Helpers
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try JSONDecoder.mindAPI.decode(type, from: data)
+        } catch {
+            throw MindAPIError.invalidResponse
+        }
+    }
+
+    private func unwrap<T: Decodable>(_ type: T.Type, key: String, from data: Data) throws -> T {
+        guard let value = try decode([String: T].self, from: data)[key] else { throw MindAPIError.invalidResponse }
+        return value
+    }
+
+    static func retryAfter(_ response: HTTPURLResponse) -> TimeInterval? {
+        response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+    }
+
+    static func httpDate(_ text: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter.date(from: text)
+    }
+}

@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+/// Errors raised by MindCrypto.
+public enum MindCryptoError: Error, Sendable, Equatable {
+    /// The padded plaintext is malformed (bad length prefix or non-zero padding).
+    case invalidPadding
+    /// The plaintext exceeds the maximum supported size.
+    case plaintextTooLarge
+    /// A sealed capture file is truncated or not in the expected format.
+    case invalidCaptureFormat
+    /// A sealed capture opened, but it belongs to a different capture ID
+    /// (e.g. a file was renamed or swapped).
+    case captureMismatch
+    /// Bytes that should be a P-256 public key are not one.
+    case invalidPublicKey
+    /// A stored private key is truncated, of an unknown kind, or unreadable.
+    case invalidStoredKey
+    /// A Secure Enclave key was stored, but this device has no Secure Enclave.
+    case secureEnclaveUnavailable
+    /// A key envelope is malformed, or opened to a different epoch, account
+    /// or device than it claims.
+    case invalidKeyEnvelope
+}

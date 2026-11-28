@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+/// Errors raised by MindSync outside device-list verification.
+public enum MindSyncError: Error, Sendable, Equatable {
+    /// Encrypted device details are malformed or don't open.
+    case invalidDeviceDetails
+    /// Something was sealed under an epoch this device doesn't have.
+    case missingEpoch(UInt32)
+}

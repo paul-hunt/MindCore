@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+import CryptoKit
+import Foundation
+import MindCrypto
+
+/// What the pairing QR code holds (PROJECT.md §5.5 step 2): the displaying
+/// device's identity and a fresh one-time 256-bit pairing secret.
+///
+/// The secret never goes to the server. Everything relayed afterwards is
+/// encrypted and authenticated with it (`PairingChannel`), so the server can
+/// neither read the pairing nor substitute a key.
+///
+/// Binary form: `"MMP"` · version · role · request ID (16) · device ID (16) ·
+/// signing key (33) · key-agreement key (33) · secret (32) · expiry (8,
+/// seconds since 1970). The QR text is `"MMPAIR:"` + base64url of that.
+public struct PairingInvitation: Sendable, Hashable {
+    public static let maximumLifetime: TimeInterval = 5 * 60
+    static let version: UInt8 = 1
+    static let magic = Data("MMP".utf8)
+    static let textPrefix = "MMPAIR:"
+    static let secretSize = 32
+    static let keySize = 33
+
+    public let requestID: UUID
+    public let displayerRole: PairingRole
+    public let displayer: DevicePublicKeys
+    let secret: Data
+    public let expiresAt: Date
+
+    /// A new invitation with a fresh secret.
+    ///
+    /// - Parameter requestID: The pending pairing request's ID (§5.5 step 1).
+    public static func create(
+        requestID: UUID = UUID(),
+        displayerRole: PairingRole,
+        displayer: DevicePublicKeys,
+        lifetime: TimeInterval = maximumLifetime,
+        now: Date = .now
+    ) -> PairingInvitation {
+        let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        let lifetime = min(max(lifetime, 1), maximumLifetime)
+        return PairingInvitation(
+            requestID: requestID,
+            displayerRole: displayerRole,
+            displayer: displayer,
+            secret: secret,
+            expiresAt: Date(timeIntervalSince1970: (now.timeIntervalSince1970 + lifetime).rounded(.down))
+        )
+    }
+
+    init(requestID: UUID, displayerRole: PairingRole, displayer: DevicePublicKeys, secret: Data, expiresAt: Date) {
+        self.requestID = requestID
+        self.displayerRole = displayerRole
+        self.displayer = displayer
+        self.secret = secret
+        self.expiresAt = expiresAt
+    }
+
+    /// Reads a scanned QR code.
+    public init(text: String) throws(PairingError) {
+        guard text.hasPrefix(Self.textPrefix), let data = Data(base64URL: String(text.dropFirst(Self.textPrefix.count))) else {
+            throw .invalidCode
+        }
+        try self.init(binary: data)
+    }
+
+    init(binary data: Data) throws(PairingError) {
+        let bytes = [UInt8](data)
+        let expected = Self.magic.count + 2 + 16 + 16 + Self.keySize * 2 + Self.secretSize + 8
+        guard bytes.count == expected, Data(bytes[0..<3]) == Self.magic, bytes[3] == Self.version,
+              let role = PairingRole(rawValue: bytes[4])
+        else { throw .invalidCode }
+        var offset = 5
+        func take(_ count: Int) -> [UInt8] {
+            defer { offset += count }
+            return Array(bytes[offset..<offset + count])
+        }
+        let requestID = UUID(bytes: take(16))
+        let deviceID = UUID(bytes: take(16))
+        let keys = DevicePublicKeys(deviceID: deviceID, signingKey: Data(take(Self.keySize)), keyAgreementKey: Data(take(Self.keySize)))
+        let secret = Data(take(Self.secretSize))
+        let seconds = take(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        guard keys.isWellFormed else { throw .invalidCode }
+        self.init(requestID: requestID, displayerRole: role, displayer: keys, secret: secret, expiresAt: Date(timeIntervalSince1970: TimeInterval(seconds)))
+    }
+
+    /// The bytes in the QR code. Also authenticated by every pairing message,
+    /// so a message only opens for the exact code that was shown.
+    var binary: Data {
+        var data = Self.magic
+        data.append(Self.version)
+        data.append(displayerRole.rawValue)
+        data.append(requestID.rawBytes)
+        data.append(displayer.deviceID.rawBytes)
+        data.append(displayer.signingKey)
+        data.append(displayer.keyAgreementKey)
+        data.append(secret)
+        data.appendBigEndian(UInt64(max(0, expiresAt.timeIntervalSince1970)))
+        return data
+    }
+
+    /// The text to put in the QR code.
+    public var text: String {
+        Self.textPrefix + binary.base64URLEncodedString()
+    }
+
+    public func isExpired(at date: Date = .now) -> Bool {
+        date >= expiresAt
+    }
+}

@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+import Foundation
+import MindCrypto
+import MindSync
+import Testing
+@testable import MindAPI
+
+struct MindAPIClientTests {
+    let accountID = UUID()
+    let deviceID = UUID()
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func session(expiresIn seconds: TimeInterval = 600, access: String = "access-1", refresh: String = "refresh-1") -> APISession {
+        APISession(accountID: accountID, accessToken: access, accessTokenExpiresAt: now.addingTimeInterval(seconds), refreshToken: refresh)
+    }
+
+    func tokens(_ n: Int, accountID: UUID? = nil, expiresAt: Date? = nil) -> String {
+        let expiry = Int64((expiresAt ?? now.addingTimeInterval(900)).timeIntervalSince1970 * 1000)
+        let account = accountID.map { "\"accountID\":\"\($0.uuidString.lowercased())\"," } ?? ""
+        return "{\(account)\"accessToken\":\"access-\(n)\",\"accessTokenExpiresAt\":\(expiry),\"refreshToken\":\"refresh-\(n)\"}"
+    }
+
+    func client(_ transport: FakeTransport, store: MemoryCredentialStore, sleeps: SleepLog = SleepLog()) -> MindAPIClient {
+        let fixed = now
+        return MindAPIClient(
+            credentials: store,
+            transport: transport,
+            retry: RetryPolicy(maxAttempts: 3, baseDelay: 0.5, maxDelay: 8) { await sleeps.add($0) },
+            now: { fixed }
+        )
+    }
+
+    static func header(_ request: URLRequest, _ name: String) -> String? {
+        request.value(forHTTPHeaderField: name)
+    }
+
+    static func json(_ request: URLRequest) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
+    }
+
+    // MARK: Sign in
+
+    @Test func signInExchangesTheAppleTokenAndStoresTheSession() async throws {
+        let accountID = self.accountID
+        let transport = FakeTransport { _, _ in (200, self.tokens(1, accountID: accountID), [:]) }
+        let store = MemoryCredentialStore()
+        let api = client(transport, store: store)
+
+        #expect(try await api.signIn(identityToken: "apple.jwt", rawNonce: "raw-nonce", deviceID: deviceID) == accountID)
+
+        let request = try #require(await transport.requests.first)
+        #expect(request.httpMethod == "POST")
+        #expect(request.url?.absoluteString == "https://api.millimind.online/v1/auth/apple/exchange")
+        #expect(Self.header(request, "Authorization") == nil)
+        #expect(Self.header(request, "Idempotency-Key") != nil)
+        let body = Self.json(request)
+        #expect(body["identityToken"] as? String == "apple.jwt")
+        #expect(body["nonce"] as? String == "raw-nonce")
+        #expect(body["deviceID"] as? String == deviceID.uuidString.lowercased())
+        #expect(store.session?.accessToken == "access-1")
+        #expect(store.session?.refreshToken == "refresh-1")
+        #expect(try await api.accountID() == accountID)
+    }
+
+    @Test func callsCarryTheAccessToken() async throws {
+        let transport = FakeTransport { _, _ in (200, #"{"heads":[]}"#, [:]) }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        #expect(try await api.heads().isEmpty)
+        #expect(Self.header(try #require(await transport.requests.first), "Authorization") == "Bearer access-1")
+    }
+
+    @Test func withoutASessionCallsFailBeforeTheNetwork() async throws {
+        let transport = FakeTransport { _, _ in (200, "{}", [:]) }
+        let api = client(transport, store: MemoryCredentialStore())
+        await #expect(throws: MindAPIError.notSignedIn) { try await api.heads() }
+        #expect(await transport.requests.isEmpty)
+    }
+
+    @Test func signOutForgetsTheSession() async throws {
+        let store = MemoryCredentialStore(session())
+        let api = client(FakeTransport { _, _ in (200, "{}", [:]) }, store: store)
+        try await api.signOut()
+        #expect(store.session == nil)
+        #expect(try await api.accountID() == nil)
+    }
+
+    // MARK: Renewal
+
+    @Test func renewsATokenThatIsAboutToExpire() async throws {
+        let transport = FakeTransport { request, _ in
+            request.url!.path() == "/v1/auth/refresh" ? (200, self.tokens(2), [:]) : (200, #"{"heads":[]}"#, [:])
+        }
+        let store = MemoryCredentialStore(session(expiresIn: 30))
+        let api = client(transport, store: store)
+
+        _ = try await api.heads()
+
+        let requests = await transport.requests
+        #expect(requests.map { $0.url!.path() } == ["/v1/auth/refresh", "/v1/sync/heads"])
+        #expect(Self.json(requests[0])["refreshToken"] as? String == "refresh-1")
+        #expect(Self.header(requests[0], "Authorization") == nil)
+        #expect(Self.header(requests[1], "Authorization") == "Bearer access-2")
+        #expect(store.session?.refreshToken == "refresh-2")
+        #expect(store.session?.accountID == accountID)
+    }
+
+    /// Spending one refresh token twice ends the session, so concurrent calls
+    /// must share a single renewal.
+    @Test func concurrentCallsShareOneRenewal() async throws {
+        let transport = FakeTransport { request, _ in
+            if request.url!.path() == "/v1/auth/refresh" {
+                try await Task.sleep(for: .milliseconds(50))
+                return (200, self.tokens(2), [:])
+            }
+            return (200, #"{"heads":[]}"#, [:])
+        }
+        let api = client(transport, store: MemoryCredentialStore(session(expiresIn: 10)))
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 {
+                group.addTask { _ = try await api.heads() }
+            }
+            try await group.waitForAll()
+        }
+
+        let paths = await transport.paths()
+        #expect(paths.filter { $0 == "/v1/auth/refresh" }.count == 1)
+        #expect(paths.filter { $0 == "/v1/sync/heads" }.count == 6)
+    }
+
+    @Test func aRefusedTokenIsRenewedOnceThenRetried() async throws {
+        let transport = FakeTransport { request, index in
+            switch (request.url!.path(), index) {
+            case ("/v1/sync/heads", 0): (401, #"{"error":"unauthorized"}"#, [:])
+            case ("/v1/auth/refresh", _): (200, self.tokens(2), [:])
+            default: (200, #"{"heads":[]}"#, [:])
+            }
+        }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        _ = try await api.heads()
+        let requests = await transport.requests
+        #expect(requests.map { $0.url!.path() } == ["/v1/sync/heads", "/v1/auth/refresh", "/v1/sync/heads"])
+        #expect(Self.header(requests[2], "Authorization") == "Bearer access-2")
+    }
+
+    @Test func aSecondRefusalIsNotRetriedAgain() async throws {
+        let transport = FakeTransport { request, _ in
+            request.url!.path() == "/v1/auth/refresh" ? (200, self.tokens(2), [:]) : (401, #"{"error":"unauthorized"}"#, [:])
+        }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        await #expect(throws: MindAPIError.server(status: 401, code: "unauthorized")) { try await api.heads() }
+        #expect(await transport.requests.count == 3)
+    }
+
+    @Test func aRefusedRefreshTokenEndsTheSession() async throws {
+        let transport = FakeTransport { _, _ in (401, #"{"error":"refresh_token_reused"}"#, [:]) }
+        let store = MemoryCredentialStore(session(expiresIn: 5))
+        let api = client(transport, store: store)
+
+        await #expect(throws: MindAPIError.sessionEnded(reason: "refresh_token_reused")) { try await api.heads() }
+        #expect(store.session == nil)
+        await #expect(throws: MindAPIError.notSignedIn) { try await api.heads() }
+        #expect(await transport.requests.count == 1)
+    }
+
+    @Test func aRemovedDeviceEndsTheSession() async throws {
+        let transport = FakeTransport { _, _ in (401, #"{"error":"device_revoked"}"#, [:]) }
+        let store = MemoryCredentialStore(session())
+        let api = client(transport, store: store)
+        await #expect(throws: MindAPIError.sessionEnded(reason: "device_revoked")) { try await api.pull(after: 0) }
+        #expect(store.session == nil)
+    }
+
+    /// The token's lifetime is measured against the server's clock, so a
+    /// device clock that is an hour fast doesn't treat every token as expired.
+    @Test func tokenExpiryFollowsTheServersClock() async throws {
+        let serverNow = now.addingTimeInterval(-3600)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        let dateHeader = formatter.string(from: serverNow)
+        let accountID = self.accountID
+        let transport = FakeTransport { _, _ in
+            (200, self.tokens(1, accountID: accountID, expiresAt: serverNow.addingTimeInterval(900)), ["Date": dateHeader])
+        }
+        let store = MemoryCredentialStore()
+        try await client(transport, store: store).signIn(identityToken: "t", rawNonce: "n", deviceID: deviceID)
+        #expect(store.session?.accessTokenExpiresAt == now.addingTimeInterval(900))
+    }
+
+    // MARK: Retries
+
+    @Test func transientFailuresAreRetriedWithTheSameIdempotencyKey() async throws {
+        let sleeps = SleepLog()
+        let transport = FakeTransport { _, index in
+            switch index {
+            case 0: return (503, #"{"error":"internal_error"}"#, [:])
+            case 1: throw URLError(.timedOut)
+            default: return (200, #"{"accepted":[]}"#, [:])
+            }
+        }
+        let api = client(transport, store: MemoryCredentialStore(session()), sleeps: sleeps)
+        #expect(try await api.push([]).isEmpty)
+
+        let keys = await transport.requests.map { Self.header($0, "Idempotency-Key") }
+        #expect(keys.count == 3)
+        #expect(Set(keys).count == 1)
+        #expect(keys[0] != nil)
+        #expect(await sleeps.values.count == 2)
+    }
+
+    @Test func eachCallGetsItsOwnIdempotencyKey() async throws {
+        let transport = FakeTransport { _, _ in (201, #"{"index":1}"#, [:]) }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        let id = UUID()
+        try await api.postPairingMessage(Data([1]), requestID: id)
+        try await api.postPairingMessage(Data([1]), requestID: id)
+        let keys = await transport.requests.compactMap { Self.header($0, "Idempotency-Key") }
+        #expect(Set(keys).count == 2)
+    }
+
+    @Test func retriesStopAfterThreeAttempts() async throws {
+        let transport = FakeTransport { _, _ in (500, #"{"error":"internal_error"}"#, [:]) }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        await #expect(throws: MindAPIError.server(status: 500, code: "internal_error")) { try await api.pull(after: 0) }
+        #expect(await transport.requests.count == 3)
+    }
+
+    @Test func networkFailuresBecomeNetworkAfterRetrying() async throws {
+        let transport = FakeTransport { _, _ in throw URLError(.networkConnectionLost) }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        await #expect(throws: MindAPIError.network) { try await api.heads() }
+        #expect(await transport.requests.count == 3)
+    }
+
+    /// The Apple exchange's nonce works once, so it is never sent twice.
+    @Test func theAppleExchangeIsNeverRetried() async throws {
+        let transport = FakeTransport { _, _ in (503, #"{"error":"internal_error"}"#, [:]) }
+        let api = client(transport, store: MemoryCredentialStore())
+        await #expect(throws: MindAPIError.server(status: 503, code: "internal_error")) {
+            try await api.signIn(identityToken: "t", rawNonce: "n", deviceID: deviceID)
+        }
+        #expect(await transport.requests.count == 1)
+    }
+
+    @Test func offlineFailsAtOnce() async throws {
+        let transport = FakeTransport { _, _ in throw URLError(.notConnectedToInternet) }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        await #expect(throws: MindAPIError.offline) { try await api.heads() }
+        #expect(await transport.requests.count == 1)
+    }
+
+    @Test func retryAfterIsHonoured() async throws {
+        let sleeps = SleepLog()
+        let transport = FakeTransport { _, index in
+            index == 0 ? (429, #"{"error":"too_many_pairing_requests"}"#, ["Retry-After": "2"]) : (201, #"{"requestID":"\#(UUID().uuidString)","expiresAt":1800000600000}"#, [:])
+        }
+        let api = client(transport, store: MemoryCredentialStore(session()), sleeps: sleeps)
+        let ticket = try await api.createPairingRequest()
+        #expect(ticket.expiresAt == Date(timeIntervalSince1970: 1_800_000_600))
+        #expect(await sleeps.values == [2])
+    }
+
+    @Test func subscriptionRequiredIsItsOwnError() async throws {
+        let transport = FakeTransport { _, _ in (402, #"{"error":"subscription_required"}"#, [:]) }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        await #expect(throws: MindAPIError.subscriptionRequired) { try await api.heads() }
+        #expect(await transport.requests.count == 1)
+    }
+
+    @Test func refusalsAreNotRetried() async throws {
+        let transport = FakeTransport { _, _ in (422, #"{"error":"gap:0"}"#, [:]) }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        await #expect(throws: MindAPIError.server(status: 422, code: "gap:0")) { try await api.push([]) }
+        #expect(await transport.requests.count == 1)
+    }
+
+    @Test func backoffGrowsWithJitterAndHasACeiling() {
+        let policy = RetryPolicy(maxAttempts: 5, baseDelay: 0.5, maxDelay: 8)
+        for _ in 0..<50 {
+            #expect((0.25...0.5).contains(policy.delay(after: 1, retryAfter: nil)))
+            #expect((0.5...1).contains(policy.delay(after: 2, retryAfter: nil)))
+            #expect((4...8).contains(policy.delay(after: 9, retryAfter: nil)))
+        }
+        #expect(policy.delay(after: 1, retryAfter: 60) == 8)
+    }
+
+    // MARK: Wire format
+
+    @Test func decodesTheServersResponses() async throws {
+        let identity = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: false)
+        let recovery = try DeviceSigningKey.generate(preferSecureEnclave: false)
+        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: identity, recoverySigningPublicKey: recovery.publicKey, epoch: .generate(number: 1), details: nil)
+        let entryJSON = String(decoding: try JSONEncoder.mindAPI.encode(genesis.entry), as: UTF8.self)
+        let hash = genesis.entry.hash(accountID: accountID).base64EncodedString()
+        let author = UUID()
+        let transport = FakeTransport { request, _ in
+            switch request.url!.path() {
+            case "/v1/devices/list" where request.httpMethod == "GET":
+                (200, #"{"entries":[\#(entryJSON)],"head":{"seq":1,"entryHash":"\#(hash)"}}"#, [:])
+            case "/v1/devices/list":
+                (201, #"{"head":{"seq":1,"entryHash":"\#(hash)"}}"#, [:])
+            case "/v1/sync/pull":
+                (200, #"{"envelopes":[{"header":{"envelopeID":"\#(UUID().uuidString.lowercased())","authorDeviceID":"\#(author.uuidString.lowercased())","deviceSeq":1,"prevEnvelopeHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","keyEpoch":1},"ciphertext":"AQID","signature":"AQID","serverSeq":7,"receivedDay":"2026-11-27"}],"cursor":7,"hasMore":false}"#, [:])
+            case "/v1/entitlements":
+                (200, #"{"active":true,"expiresAt":null}"#, [:])
+            case "/v1/entitlements/transactions":
+                (200, #"{"active":true,"expiresAt":1800000000000}"#, [:])
+            default:
+                (404, #"{"error":"not_found"}"#, [:])
+            }
+        }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+
+        let page = try await api.deviceList()
+        #expect(page.entries == [genesis.entry])
+        #expect(page.head == genesis.list.head)
+        #expect(try await api.append(genesis.entry) == genesis.list.head)
+        let pull = try await api.pull(after: 0)
+        #expect(pull.envelopes.first?.serverSeq == 7)
+        #expect(pull.envelopes.first?.header.authorDeviceID == author)
+        #expect(pull.cursor == 7)
+        #expect(try await api.entitlements() == EntitlementStatus(active: true, expiresAt: nil))
+        #expect(try await api.reportTransaction("jws.transaction", renewalInfo: "jws.renewal") == EntitlementStatus(active: true, expiresAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        let report = try #require(await transport.requests.first { $0.url?.path() == "/v1/entitlements/transactions" })
+        #expect(Self.json(report) as? [String: String] == ["signedTransaction": "jws.transaction", "signedRenewalInfo": "jws.renewal"])
+
+        // The append body is `{"entry": <entry>}` with a millisecond timestamp.
+        let append = try #require(await transport.requests.first { $0.httpMethod == "POST" })
+        let entry = try #require(Self.json(append)["entry"] as? [String: Any])
+        #expect(entry["timestamp"] as? Int64 == Int64((genesis.entry.timestamp.timeIntervalSince1970 * 1000).rounded()))
+        #expect(entry["action"] as? String == "genesis")
+    }
+}
+
+actor SleepLog {
+    private(set) var values: [TimeInterval] = []
+    func add(_ value: TimeInterval) { values.append(value) }
+}

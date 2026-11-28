@@ -1,0 +1,51 @@
+# MindCore
+
+The open-source security core of milliMind, a private, local-first thought journal for iPhone, iPad, and Mac.
+
+These modules hold everything that decides whether your journal stays private: encryption, key handling, sync integrity, and the network client. They are published so that anyone can check that milliMind does what it claims (PROJECT.md §5.9).
+
+| Module | Responsibility |
+|---|---|
+| `MindCrypto` | Key epochs, HKDF domain separation, AES-GCM envelope sealing, size padding |
+| `MindSecurity` | Keychain tiers and access rules (background vs. strict), app-lock key enforcement |
+| `MindSync` | Envelope and device-list formats, hash-chain verification, checkpoints |
+| `MindAPI` | The only networking code in milliMind; HTTPS to an allowlisted sync host |
+
+## Security properties (design goals)
+
+- Journal content is encrypted on-device; the server never receives keys or plaintext.
+- The server stores only opaque envelopes: record types, IDs, and timestamps are inside the ciphertext, and sizes are padded to buckets.
+- Devices, not the server, decide which devices belong to an account (signed, hash-chained device list). Pairing requires a QR-code scan.
+- Key rotation always generates fresh random keys; a revoked device cannot read anything written after rotation.
+- Withheld, replayed, reordered, or forged records are detectable.
+
+See PROJECT.md §5–§6 for the full design and its stated limitations.
+
+## Boundary rules
+
+MindCore must be publishable on its own at any time. `Scripts/check-boundary.sh` enforces this and must pass in CI:
+
+1. No third-party package dependencies; Apple frameworks only.
+2. No imports of milliMind's closed-source modules. Closed modules depend on MindCore, never the reverse.
+3. Only `MindAPI` may use networking APIs.
+4. Every Swift file starts with `// SPDX-License-Identifier: Apache-2.0`.
+
+Source layout inside each module: `Models/` (types and namespaces that do work), `Enums/` (value enums and constants), `Extensions/` (extensions on framework types). One type per file.
+
+## Building and testing
+
+```sh
+swift build
+swift test
+Scripts/check-boundary.sh
+```
+
+Requires Xcode 16 or later. Minimum OS versions are provisional (iOS 18, macOS 15).
+
+## Status
+
+Pre-release scaffolding. The cryptographic design has **not** yet been independently audited. Do not rely on it for real data until it has been.
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
