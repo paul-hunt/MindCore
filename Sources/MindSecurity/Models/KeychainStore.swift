@@ -148,6 +148,21 @@ public struct KeychainStore: Sendable {
         }
     }
 
+    /// Deletes every item in this service: erasing milliMind from this
+    /// device. Succeeds if there were none.
+    public func deleteAll() throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError(status: status)
+        }
+    }
+
     /// Returns the existing key, or generates `byteCount` random bytes, stores
     /// them, and returns them. Safe if two callers race to create the key.
     public func loadOrCreateKey(account: KeyAccount, tier: KeyTier, byteCount: Int = 32, context: LAContext? = nil) throws -> Data {
