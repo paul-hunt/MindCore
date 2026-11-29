@@ -27,4 +27,10 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     /// The epoch was loaded without its Session key (background work), and
     /// this needs the full epoch.
     case sessionKeyUnavailable
+    /// A backup file is damaged, cut short, or not a milliMind backup.
+    case invalidBackup
+    /// A backup from a newer version of milliMind.
+    case unsupportedBackupVersion
+    /// These recovery words don't open this backup.
+    case wrongRecoverySecret
 }

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+import CryptoKit
+import Foundation
+
+/// An encrypted, restorable backup of a journal (PROJECT.md §10): never
+/// protected by a separate password, only by keys the person already has.
+///
+/// File layout:
+///
+///     "MMBACKUP" | version (1 byte) | header length (4 bytes, big-endian) |
+///     header (JSON) | chunks
+///
+/// The contents are sealed under a random 256-bit content key, in chunks of
+/// up to 1 MiB with AES-256-GCM. Each chunk's nonce is its index, with a
+/// flag in the first byte on the last chunk, and the header's SHA-256 is the
+/// associated data: chunks can't be reordered, dropped, cut short or moved
+/// to another backup. The content key is locked for each recipient in the
+/// header:
+/// - the recovery public key, with HPKE (DHKEM(P-256, HKDF-SHA256),
+///   AES-256-GCM), so the 24 words always open it;
+/// - optionally an epoch's backup key, so any device holding that epoch
+///   opens it without the words.
+public struct JournalBackup: Sendable {
+    public struct Header: Sendable, Hashable, Codable {
+        public let backupID: UUID
+        public let createdAt: Date
+        /// The sync account, when the journal syncs.
+        public let accountID: UUID?
+        /// What's inside, for the restore screen.
+        public let recordCount: Int
+        public let recipients: [Recipient]
+    }
+
+    public enum Recipient: Sendable, Hashable, Codable {
+        /// The content key, HPKE-sealed to this recovery public key.
+        case recovery(publicKey: Data, encapsulatedKey: Data, sealedKey: Data)
+        /// The content key under an epoch's backup key (AES-GCM combined).
+        case epoch(number: UInt32, sealedKey: Data)
+    }
+
+    static let magic = Data("MMBACKUP".utf8)
+    static let version: UInt8 = 1
+    static let chunkSize = 1 << 20
+    static let hpkeInfo = Data("milliMind backup v1".utf8)
+    static let ciphersuite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
+
+    static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        return encoder
+    }()
+
+    static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        return decoder
+    }()
+
+    // MARK: Making one
+
+    /// Seals `contents` for the recovery public key and, optionally, an epoch.
+    public static func seal(
+        _ contents: Data,
+        recordCount: Int,
+        recoveryPublicKey: Data,
+        epoch: KeyEpoch? = nil,
+        accountID: UUID? = nil,
+        createdAt: Date = .now
+    ) throws -> Data {
+        let backupID = UUID()
+        let contentKey = SymmetricKey(size: .bits256)
+        let keyBytes = contentKey.withUnsafeBytes { Data($0) }
+
+        guard let recoveryKey = try? P256.KeyAgreement.PublicKey(compressedRepresentation: recoveryPublicKey) else {
+            throw MindCryptoError.invalidPublicKey
+        }
+        var sender = try HPKE.Sender(recipientKey: recoveryKey, ciphersuite: ciphersuite, info: hpkeInfo)
+        var recipients = [Recipient.recovery(
+            publicKey: recoveryPublicKey,
+            encapsulatedKey: sender.encapsulatedKey,
+            sealedKey: try sender.seal(keyBytes, authenticating: backupID.rawBytes)
+        )]
+        if let epoch {
+            let box = try AES.GCM.seal(keyBytes, using: epoch.key(for: .backups), authenticating: backupID.rawBytes + bigEndian(epoch.number))
+            guard let combined = box.combined else { throw MindCryptoError.invalidBackup }
+            recipients.append(.epoch(number: epoch.number, sealedKey: combined))
+        }
+
+        let header = Header(backupID: backupID, createdAt: createdAt, accountID: accountID, recordCount: recordCount, recipients: recipients)
+        let headerData = try encoder.encode(header)
+        var out = magic
+        out.append(version)
+        out.append(bigEndian(UInt32(headerData.count)))
+        out.append(headerData)
+
+        let aad = Data(SHA256.hash(data: headerData))
+        let chunks = stride(from: 0, to: max(contents.count, 1), by: chunkSize).map { start in
+            contents.subdata(in: start..<min(start + chunkSize, contents.count))
+        }
+        for (index, chunk) in chunks.enumerated() {
+            let box = try AES.GCM.seal(chunk, using: contentKey, nonce: nonce(index, last: index == chunks.count - 1), authenticating: aad)
+            let sealed = box.ciphertext + box.tag
+            out.append(bigEndian(UInt32(sealed.count)))
+            out.append(sealed)
+        }
+        return out
+    }
+
+    // MARK: Reading one
+
+    public let header: Header
+    private let headerData: Data
+    private let body: Data
+
+    /// Reads the header; nothing is decrypted yet.
+    public init(_ file: Data) throws {
+        let bytes = Data(file)
+        guard bytes.count > Self.magic.count + 5, bytes.prefix(Self.magic.count) == Self.magic else { throw MindCryptoError.invalidBackup }
+        var offset = Self.magic.count
+        guard bytes[bytes.startIndex + offset] == Self.version else { throw MindCryptoError.unsupportedBackupVersion }
+        offset += 1
+        let length = Int(Self.readUInt32(bytes, at: offset))
+        offset += 4
+        guard length > 0, offset + length <= bytes.count else { throw MindCryptoError.invalidBackup }
+        headerData = bytes.subdata(in: bytes.startIndex + offset ..< bytes.startIndex + offset + length)
+        body = bytes.subdata(in: bytes.startIndex + offset + length ..< bytes.endIndex)
+        do {
+            header = try Self.decoder.decode(Header.self, from: headerData)
+        } catch {
+            throw MindCryptoError.invalidBackup
+        }
+    }
+
+    /// The epochs a device could open it with.
+    public var epochNumbers: [UInt32] {
+        header.recipients.compactMap { if case .epoch(let number, _) = $0 { number } else { nil } }
+    }
+
+    /// Opens it with the 24 words.
+    public func open(with secret: RecoverySecret) throws -> Data {
+        for case .recovery(let publicKey, let encapsulatedKey, let sealedKey) in header.recipients where publicKey == secret.keyAgreementPublicKey {
+            do {
+                var recipient = try HPKE.Recipient(privateKey: secret.keyAgreementKey, ciphersuite: Self.ciphersuite, info: Self.hpkeInfo, encapsulatedKey: encapsulatedKey)
+                return try contents(with: SymmetricKey(data: try recipient.open(sealedKey, authenticating: header.backupID.rawBytes)))
+            } catch {
+                throw MindCryptoError.invalidBackup
+            }
+        }
+        throw MindCryptoError.wrongRecoverySecret
+    }
+
+    /// Opens it with an epoch this device holds.
+    public func open(with epoch: KeyEpoch) throws -> Data {
+        for case .epoch(let number, let sealedKey) in header.recipients where number == epoch.number {
+            do {
+                let key = try AES.GCM.open(AES.GCM.SealedBox(combined: sealedKey), using: epoch.key(for: .backups), authenticating: header.backupID.rawBytes + Self.bigEndian(number))
+                return try contents(with: SymmetricKey(data: key))
+            } catch {
+                throw MindCryptoError.invalidBackup
+            }
+        }
+        throw MindCryptoError.invalidBackup
+    }
+
+    private func contents(with key: SymmetricKey) throws -> Data {
+        let aad = Data(SHA256.hash(data: headerData))
+        var out = Data()
+        var offset = 0
+        var index = 0
+        var sawLast = false
+        while offset < body.count {
+            guard !sawLast, offset + 4 <= body.count else { throw MindCryptoError.invalidBackup }
+            let length = Int(Self.readUInt32(body, at: offset))
+            offset += 4
+            guard length >= 16, offset + length <= body.count else { throw MindCryptoError.invalidBackup }
+            let sealed = body.subdata(in: body.startIndex + offset ..< body.startIndex + offset + length)
+            offset += length
+            let isLast = offset == body.count
+            let box = try AES.GCM.SealedBox(nonce: Self.nonce(index, last: isLast), ciphertext: sealed.dropLast(16), tag: sealed.suffix(16))
+            out.append(try AES.GCM.open(box, using: key, authenticating: aad))
+            sawLast = isLast
+            index += 1
+        }
+        guard sawLast else { throw MindCryptoError.invalidBackup }
+        return out
+    }
+
+    // MARK: Helpers
+
+    /// The chunk index, big-endian, with 0x80 in the first byte on the last.
+    static func nonce(_ index: Int, last: Bool) -> AES.GCM.Nonce {
+        var bytes = [UInt8](repeating: 0, count: 12)
+        withUnsafeBytes(of: UInt64(index).bigEndian) { bytes.replaceSubrange(4..<12, with: $0) }
+        if last { bytes[0] = 0x80 }
+        return try! AES.GCM.Nonce(data: bytes)
+    }
+
+    static func bigEndian<T: FixedWidthInteger>(_ value: T) -> Data {
+        withUnsafeBytes(of: value.bigEndian) { Data($0) }
+    }
+
+    static func readUInt32(_ data: Data, at offset: Int) -> UInt32 {
+        data[data.startIndex + offset ..< data.startIndex + offset + 4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+    }
+}

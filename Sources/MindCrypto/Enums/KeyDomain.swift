@@ -13,4 +13,6 @@ public enum KeyDomain: String, Sendable, CaseIterable {
     case keyHistory = "milliMind.v1.key-history"
     case sessionRecords = "milliMind.v1.session-records"
     case keyCommitment = "milliMind.v1.key-commitment"
+    /// Locks an encrypted backup's content key for the devices holding the epoch.
+    case backups = "milliMind.v1.backups"
 }
