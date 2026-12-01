@@ -85,6 +85,13 @@ public struct KeyAccount: RawRepresentable, Hashable, Sendable {
         KeyAccount(rawValue: "epoch-session.\(number).v1")
     }
 
+    /// This device's Session space key (PROJECT.md §9.4): 32 bytes, always
+    /// strict tier (§5.6), so it can't be stored on a device without a
+    /// passcode. Local, like the database key; made the first time Session
+    /// space opens. Removing the device passcode removes it, and with it the
+    /// way to open this device's sessions.
+    public static let sessionSpaceKey = KeyAccount(rawValue: "session-space.v1")
+
     /// This device's sync state (account, pinned device-list head, recovery
     /// signing public key, whether the recovery secret was checked), as JSON.
     /// Background tier. Not secret, but it pins the device list, so it lives

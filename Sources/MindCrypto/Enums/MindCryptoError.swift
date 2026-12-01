@@ -33,4 +33,7 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     case unsupportedBackupVersion
     /// These recovery words don't open this backup.
     case wrongRecoverySecret
+    /// A sealed Session space record is damaged, belongs to another record,
+    /// or was sealed with a different Session space key.
+    case invalidSessionRecord
 }
