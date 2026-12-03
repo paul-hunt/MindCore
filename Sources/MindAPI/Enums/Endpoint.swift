@@ -7,6 +7,7 @@ import Foundation
 public enum Endpoint: Sendable, Hashable {
     case appleExchange
     case refresh
+    case signOut
     case deviceList(after: UInt64)
     case appendDeviceListEntry
     case createPairingRequest
@@ -47,10 +48,11 @@ public enum Endpoint: Sendable, Hashable {
     /// the server accepts again by content; pairing
     /// calls and the refresh, which carry an `Idempotency-Key` or are
     /// covered by the server's retry window. Not the Apple exchange: its
-    /// nonce works once.
+    /// nonce works once. Not sign-out: it's tried once, so signing out
+    /// never waits on the network.
     public var isRetrySafe: Bool {
         switch self {
-        case .appleExchange, .claimJob, .completeJob, .releaseJob:
+        case .appleExchange, .signOut, .claimJob, .completeJob, .releaseJob:
             false
         default:
             true
@@ -61,6 +63,7 @@ public enum Endpoint: Sendable, Hashable {
         switch self {
         case .appleExchange: "/v1/auth/apple/exchange"
         case .refresh: "/v1/auth/refresh"
+        case .signOut: "/v1/auth/sign-out"
         case .deviceList, .appendDeviceListEntry: "/v1/devices/list"
         case .createPairingRequest: "/v1/pairing/requests"
         case .pairingMessages(let id, _), .postPairingMessage(let id): "/v1/pairing/requests/\(id.uuidString.lowercased())/messages"

@@ -63,9 +63,10 @@ struct AllowlistTests {
         _ = try? await api.compaction()
         _ = try? await api.entitlements()
         _ = try? await api.signIn(identityToken: "t", rawNonce: "n", deviceID: UUID())
+        _ = try? await api.signOut()
 
         let requests = await transport.requests
-        #expect(requests.count == 13)
+        #expect(requests.count == 14)
         for request in requests {
             let url = try #require(request.url)
             #expect(APIConfiguration.isAllowed(url))

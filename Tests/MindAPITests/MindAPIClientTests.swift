@@ -78,12 +78,29 @@ struct MindAPIClientTests {
         #expect(await transport.requests.isEmpty)
     }
 
-    @Test func signOutForgetsTheSession() async throws {
+    @Test func signOutForgetsTheSessionAndRevokesItOnTheServer() async throws {
         let store = MemoryCredentialStore(session())
-        let api = client(FakeTransport { _, _ in (200, "{}", [:]) }, store: store)
+        let transport = FakeTransport { _, _ in (204, "", [:]) }
+        let api = client(transport, store: store)
         try await api.signOut()
         #expect(store.session == nil)
         #expect(try await api.accountID() == nil)
+
+        let request = try #require(await transport.requests.first)
+        #expect(request.url?.absoluteString == "https://api.millimind.online/v1/auth/sign-out")
+        #expect(request.httpMethod == "POST")
+        #expect(Self.header(request, "Authorization") == nil)
+        #expect(Self.json(request)["refreshToken"] as? String == "refresh-1")
+    }
+
+    @Test func signOutOfflineStillSignsOutAndTriesOnce() async throws {
+        let store = MemoryCredentialStore(session())
+        let sleeps = SleepLog()
+        let transport = FakeTransport { _, _ in throw URLError(.timedOut) }
+        let api = client(transport, store: store, sleeps: sleeps)
+        try await api.signOut()
+        #expect(store.session == nil)
+        #expect(await transport.requests.count == 1)
     }
 
     // MARK: Renewal

@@ -83,13 +83,20 @@ public actor MindAPIClient {
         return accountID
     }
 
-    /// Forgets the session on this device.
-    public func signOut() throws {
+    /// Signs out: forgets the session on this device at once, then asks the
+    /// server to revoke the session's refresh tokens (its whole family), so
+    /// a copy of one can't be used. Tried once: offline, they simply expire.
+    /// An access token already issued lasts until it expires (15 minutes).
+    public func signOut() async throws {
+        let refreshToken = (try? currentSession())?.refreshToken
         renewal?.cancel()
         renewal = nil
         session = nil
         hasLoaded = true
         try credentials.clear()
+        guard let refreshToken else { return }
+        let body = try JSONEncoder.mindAPI.encode(["refreshToken": refreshToken])
+        _ = try? await send(.signOut, body: body, authorized: false)
     }
 
     // MARK: - Device list (§5.4)
