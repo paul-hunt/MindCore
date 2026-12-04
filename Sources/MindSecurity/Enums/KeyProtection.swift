@@ -11,8 +11,11 @@ public enum KeyProtection: Sendable, Equatable {
     /// Needs the device unlocked and user presence: biometrics, or the device
     /// passcode / Mac password.
     case userPresence
-    /// Needs the device unlocked and current-or-enrolled biometrics only (no
-    /// device-passcode fallback). The biometric copy when a milliMind passcode is set.
+    /// Needs the device unlocked and the biometrics enrolled when the item
+    /// was added (no device-passcode fallback). Adding or removing a face or
+    /// finger, which the device passcode allows, invalidates it, so the
+    /// device passcode can't be turned into a way in. The biometric copy
+    /// when a milliMind passcode is set; the passcode copy remakes it.
     case biometryOnly
     /// Needs the device unlocked and the milliMind passcode, supplied through
     /// the authentication context. The device passcode is not enough.
@@ -34,7 +37,7 @@ public enum KeyProtection: Sendable, Equatable {
         switch self {
         case .background: nil
         case .userPresence: .userPresence
-        case .biometryOnly: .biometryAny
+        case .biometryOnly: .biometryCurrentSet
         case .appPassword(let allowsBiometry):
             allowsBiometry ? [.biometryAny, .or, .applicationPassword] : .applicationPassword
         }

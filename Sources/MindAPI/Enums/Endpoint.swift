@@ -8,6 +8,7 @@ public enum Endpoint: Sendable, Hashable {
     case appleExchange
     case refresh
     case signOut
+    case deleteAccount
     case deviceList(after: UInt64)
     case appendDeviceListEntry
     case createPairingRequest
@@ -35,7 +36,7 @@ public enum Endpoint: Sendable, Hashable {
         switch self {
         case .deviceList, .pairingMessages, .keyEnvelopes, .keyHistory, .pull, .heads, .compaction, .entitlements, .recoveryEnvelope:
             .get
-        case .closePairingRequest:
+        case .closePairingRequest, .deleteAccount:
             .delete
         default:
             .post
@@ -64,6 +65,7 @@ public enum Endpoint: Sendable, Hashable {
         case .appleExchange: "/v1/auth/apple/exchange"
         case .refresh: "/v1/auth/refresh"
         case .signOut: "/v1/auth/sign-out"
+        case .deleteAccount: "/v1/account"
         case .deviceList, .appendDeviceListEntry: "/v1/devices/list"
         case .createPairingRequest: "/v1/pairing/requests"
         case .pairingMessages(let id, _), .postPairingMessage(let id): "/v1/pairing/requests/\(id.uuidString.lowercased())/messages"

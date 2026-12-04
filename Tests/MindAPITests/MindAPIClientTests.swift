@@ -103,6 +103,38 @@ struct MindAPIClientTests {
         #expect(await transport.requests.count == 1)
     }
 
+    @Test func deletingTheAccountForgetsTheSession() async throws {
+        let store = MemoryCredentialStore(session())
+        let transport = FakeTransport { _, _ in (204, "", [:]) }
+        let api = client(transport, store: store)
+        try await api.deleteAccount()
+        #expect(store.session == nil)
+
+        let request = try #require(await transport.requests.first)
+        #expect(request.url?.absoluteString == "https://api.millimind.online/v1/account")
+        #expect(request.httpMethod == "DELETE")
+        #expect(Self.header(request, "Authorization") == "Bearer access-1")
+    }
+
+    /// The reply was lost and it's sent again: already gone counts as done,
+    /// without trying to renew.
+    @Test func anAccountAlreadyDeletedCountsAsDeleted() async throws {
+        let store = MemoryCredentialStore(session())
+        let transport = FakeTransport { _, _ in (401, #"{"error":"account_deleted"}"#, [:]) }
+        let api = client(transport, store: store)
+        try await api.deleteAccount()
+        #expect(store.session == nil)
+        #expect(await transport.requests.count == 1)
+    }
+
+    @Test func aDeletedAccountEndsTheSessionOnOtherDevices() async throws {
+        let store = MemoryCredentialStore(session())
+        let transport = FakeTransport { _, _ in (401, #"{"error":"account_deleted"}"#, [:]) }
+        let api = client(transport, store: store)
+        await #expect(throws: MindAPIError.sessionEnded(reason: "account_deleted")) { _ = try await api.heads() }
+        #expect(store.session == nil)
+    }
+
     // MARK: Renewal
 
     @Test func renewsATokenThatIsAboutToExpire() async throws {

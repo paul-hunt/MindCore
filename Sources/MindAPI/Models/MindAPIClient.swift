@@ -99,6 +99,19 @@ public actor MindAPIClient {
         _ = try? await send(.signOut, body: body, authorized: false)
     }
 
+    /// Deletes the sync account and everything the service holds for it
+    /// (the device list, envelopes, key envelopes, the recovery envelope,
+    /// every device's sessions), then forgets the session here. A retry
+    /// after a lost reply finds it already gone, which counts as done.
+    public func deleteAccount() async throws {
+        do {
+            _ = try await send(.deleteAccount, body: nil, authorized: true)
+        } catch MindAPIError.sessionEnded(reason: "account_deleted") {
+            return
+        }
+        try endSession()
+    }
+
     // MARK: - Device list (§5.4)
 
     public func deviceList(after seq: UInt64 = 0) async throws -> DeviceListPage {
@@ -289,7 +302,9 @@ public actor MindAPIClient {
             let code = (try? JSONDecoder.mindAPI.decode(ErrorBody.self, from: data))?.error ?? "http_\(status)"
             switch status {
             case 401 where authorized:
-                if code == "device_revoked" {
+                // Removed from the list, or the account was deleted (here or
+                // on another device): renewing can't help.
+                if code == "device_revoked" || code == "account_deleted" {
                     try endSession()
                     throw MindAPIError.sessionEnded(reason: code)
                 }
