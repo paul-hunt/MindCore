@@ -41,4 +41,27 @@ struct SessionSpaceKeyTests {
         #expect(try restored.open(sealed, recordID: id) == text)
         #expect(throws: MindCryptoError.invalidStoredKey) { try SessionSpaceKey(material: Data(count: 16)) }
     }
+
+    @Test func aWrappedCopyOpensOnlyWithItsRecoveryWords() throws {
+        let key = SessionSpaceKey.generate()
+        let secret = RecoverySecret.generate()
+        let id = UUID()
+        let sealed = try key.seal(text, recordID: id)
+        let wrapped = try WrappedSessionSpaceKey(key, recoveryPublicKey: secret.keyAgreementPublicKey)
+        let stored = try WrappedSessionSpaceKey(encoded: try wrapped.encoded())
+        #expect(stored == wrapped)
+        #expect(try stored.open(with: secret).open(sealed, recordID: id) == text)
+        #expect(wrapped.sealedKey.range(of: key.material) == nil)
+        #expect(throws: MindCryptoError.wrongRecoverySecret) { try stored.open(with: RecoverySecret.generate()) }
+    }
+
+    @Test func aDamagedWrappedCopyIsRefused() throws {
+        let secret = RecoverySecret.generate()
+        let wrapped = try WrappedSessionSpaceKey(SessionSpaceKey.generate(), recoveryPublicKey: secret.keyAgreementPublicKey)
+        var sealedKey = wrapped.sealedKey
+        sealedKey[sealedKey.startIndex] ^= 0x01
+        let damaged = WrappedSessionSpaceKey(recoveryPublicKey: wrapped.recoveryPublicKey, encapsulatedKey: wrapped.encapsulatedKey, sealedKey: sealedKey)
+        #expect(throws: MindCryptoError.invalidStoredKey) { try damaged.open(with: secret) }
+        #expect(throws: MindCryptoError.invalidPublicKey) { try WrappedSessionSpaceKey(SessionSpaceKey.generate(), recoveryPublicKey: Data(count: 33)) }
+    }
 }
