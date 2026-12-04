@@ -36,4 +36,11 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     /// A sealed Session space record is damaged, belongs to another record,
     /// or was sealed with a different Session space key.
     case invalidSessionRecord
+    /// A transfer code (the QR code between two devices) isn't one.
+    case invalidTransferCode
+    /// A transfer code more than 5 minutes old.
+    case transferCodeExpired
+    /// A transfer message didn't open: the other device doesn't hold the
+    /// code, or a message was altered, replayed or reordered.
+    case transferRejected
 }

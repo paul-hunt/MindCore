@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 The milliMind Authors
+
+import CryptoKit
+import Foundation
+
+/// The encryption for one device-to-device transfer (PROJECT.md §5.5.1).
+///
+/// Both ends derive a key for each direction from the code's secret with
+/// HKDF-SHA256 (the code's ID as salt), and seal every message with
+/// AES-256-GCM. Each message's nonce is its position in its direction, and
+/// the transfer ID and position are bound in as associated data, so a
+/// message can't be replayed, dropped, reordered or moved to another
+/// transfer. Nothing opens without the secret: a device that didn't scan
+/// the code can't send one message the other end accepts.
+public struct TransferChannel: Sendable {
+    private let sendKey: SymmetricKey
+    private let receiveKey: SymmetricKey
+    private let id: Data
+    private var sent: UInt64 = 0
+    private var received: UInt64 = 0
+
+    static let salt = Data("milliMind transfer v1".utf8)
+
+    public init(code: TransferCode, role: TransferRole) {
+        let master = SymmetricKey(data: code.secret)
+        func key(_ direction: String) -> SymmetricKey {
+            HKDF<SHA256>.deriveKey(inputKeyMaterial: master, salt: Self.salt + Data(code.id.utf8),
+                                   info: Data(direction.utf8), outputByteCount: 32)
+        }
+        let toReceiver = key("sender to receiver"), toSender = key("receiver to sender")
+        sendKey = role == .sender ? toReceiver : toSender
+        receiveKey = role == .sender ? toSender : toReceiver
+        id = Data(code.id.utf8)
+    }
+
+    /// Seals the next message to the other device.
+    public mutating func seal(_ message: Data) throws -> Data {
+        let position = sent
+        sent += 1
+        let box = try AES.GCM.seal(message, using: sendKey, nonce: Self.nonce(position), authenticating: associated(position))
+        return box.ciphertext + box.tag
+    }
+
+    /// Opens the next message from the other device, which must be the one
+    /// expected next.
+    public mutating func open(_ sealed: Data) throws(MindCryptoError) -> Data {
+        guard sealed.count >= 16 else { throw .transferRejected }
+        let position = received
+        do {
+            let box = try AES.GCM.SealedBox(nonce: Self.nonce(position), ciphertext: sealed.dropLast(16), tag: sealed.suffix(16))
+            let message = try AES.GCM.open(box, using: receiveKey, authenticating: associated(position))
+            received += 1
+            return message
+        } catch {
+            throw .transferRejected
+        }
+    }
+
+    private static func nonce(_ position: UInt64) -> AES.GCM.Nonce {
+        var bytes = Data(count: 4)
+        withUnsafeBytes(of: position.bigEndian) { bytes.append(contentsOf: $0) }
+        return try! AES.GCM.Nonce(data: bytes)
+    }
+
+    private func associated(_ position: UInt64) -> Data {
+        var data = id
+        withUnsafeBytes(of: position.bigEndian) { data.append(contentsOf: $0) }
+        return data
+    }
+}
