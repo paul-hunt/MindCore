@@ -14,15 +14,24 @@ import Foundation
 ///
 /// The contents are sealed under a random 256-bit content key, in chunks of
 /// up to 1 MiB with AES-256-GCM. Each chunk's nonce is its index, with a
-/// flag in the first byte on the last chunk, and the header's SHA-256 is the
-/// associated data: chunks can't be reordered, dropped, cut short or moved
-/// to another backup. The content key is locked for each recipient in the
-/// header:
+/// flag in the first byte on the last chunk, and the SHA-256 of the version
+/// byte and header is the associated data (version 1 and 2 files: the
+/// header's alone): chunks can't be reordered, dropped, cut short or moved
+/// to another backup, and the version can't be rewritten to get past a
+/// reader that would refuse the file. The content key is locked for each
+/// recipient in the header:
 /// - the recovery public key, with HPKE and X-Wing (`PostQuantumKEM`), so
 ///   the 24 words always open it and a future quantum computer can't
 ///   (version 2; version 1 files used DHKEM(P-256) and still open);
 /// - optionally an epoch's backup key, so any device holding that epoch
 ///   opens it without the words.
+///
+/// Version 3 is version 2's encryption with the version bound in, written
+/// when the contents gained records that older readers would only partly
+/// restore (milliMind's insights): apps that read up to version 2 refuse
+/// it as from a newer version rather than restore part of it. What the
+/// contents are is the caller's; versions only change when a reader that
+/// skips what it doesn't know would get something wrong.
 public struct JournalBackup: Sendable {
     public struct Header: Sendable, Hashable, Codable {
         public let backupID: UUID
@@ -43,9 +52,10 @@ public struct JournalBackup: Sendable {
     }
 
     static let magic = Data("MMBACKUP".utf8)
-    static let version: UInt8 = 2
-    static let readableVersions: Set<UInt8> = [1, 2]
+    static let version: UInt8 = 3
+    static let readableVersions: Set<UInt8> = [1, 2, 3]
     static let chunkSize = 1 << 20
+    /// Versions 2 and 3 (the same encryption).
     static let hpkeInfo = Data("milliMind backup v2".utf8)
     /// Version 1's recovery recipient.
     static let legacyHPKEInfo = Data("milliMind backup v1".utf8)
@@ -79,8 +89,9 @@ public struct JournalBackup: Sendable {
         try seal(contents, recordCount: recordCount, recoveryPublicKey: recoveryPublicKey, epoch: epoch, accountID: accountID, createdAt: createdAt, version: version)
     }
 
-    /// `version` 1 seals to a P-256 recovery key, as the first builds did:
-    /// only so tests can prove those files still open.
+    /// `version` 1 seals to a P-256 recovery key, as the first builds did,
+    /// and 2 without the version bound in: only so tests can prove those
+    /// files still open.
     static func seal(
         _ contents: Data,
         recordCount: Int,
@@ -117,7 +128,7 @@ public struct JournalBackup: Sendable {
         out.append(bigEndian(UInt32(headerData.count)))
         out.append(headerData)
 
-        let aad = Data(SHA256.hash(data: headerData))
+        let aad = Self.associatedData(header: headerData, version: version)
         let chunks = stride(from: 0, to: max(contents.count, 1), by: chunkSize).map { start in
             contents.subdata(in: start..<min(start + chunkSize, contents.count))
         }
@@ -133,6 +144,8 @@ public struct JournalBackup: Sendable {
     // MARK: Reading one
 
     public let header: Header
+    /// The file's format version.
+    public let version: UInt8
     private let headerData: Data
     private let body: Data
 
@@ -141,7 +154,8 @@ public struct JournalBackup: Sendable {
         let bytes = Data(file)
         guard bytes.count > Self.magic.count + 5, bytes.prefix(Self.magic.count) == Self.magic else { throw MindCryptoError.invalidBackup }
         var offset = Self.magic.count
-        guard Self.readableVersions.contains(bytes[bytes.startIndex + offset]) else { throw MindCryptoError.unsupportedBackupVersion }
+        version = bytes[bytes.startIndex + offset]
+        guard Self.readableVersions.contains(version) else { throw MindCryptoError.unsupportedBackupVersion }
         offset += 1
         let length = Int(Self.readUInt32(bytes, at: offset))
         offset += 4
@@ -195,7 +209,7 @@ public struct JournalBackup: Sendable {
     }
 
     private func contents(with key: SymmetricKey) throws -> Data {
-        let aad = Data(SHA256.hash(data: headerData))
+        let aad = Self.associatedData(header: headerData, version: version)
         var out = Data()
         var offset = 0
         var index = 0
@@ -218,6 +232,12 @@ public struct JournalBackup: Sendable {
     }
 
     // MARK: Helpers
+
+    /// What every chunk authenticates: from version 3 the version byte and
+    /// the header, before that the header alone.
+    static func associatedData(header: Data, version: UInt8) -> Data {
+        Data(SHA256.hash(data: version >= 3 ? Data([version]) + header : header))
+    }
 
     /// The chunk index, big-endian, with 0x80 in the first byte on the last.
     static func nonce(_ index: Int, last: Bool) -> AES.GCM.Nonce {

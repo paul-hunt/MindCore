@@ -2,7 +2,7 @@
 
 The open-source security core of milliMind, a private, local-first thought journal for iPhone, iPad, and Mac.
 
-These modules hold everything that decides whether your journal stays private: encryption, key handling, sync integrity, and the network client. They are published so that anyone can check that milliMind does what it claims (PROJECT.md §5.9).
+These modules hold everything that decides whether your journal stays private: encryption, key handling, sync integrity, and the network client. They are published so that anyone can check that milliMind does what it claims. The design is described in [SECURITY_DESIGN.md](SECURITY_DESIGN.md).
 
 | Module | Responsibility |
 |---|---|
@@ -20,7 +20,7 @@ These modules hold everything that decides whether your journal stays private: e
 - Withheld, replayed, reordered, or forged records are detectable.
 - Built for a post-quantum world: every key locked to a public key (key envelopes, the recovery envelope, backups) uses hybrid X-Wing (ML-KEM-768 + X25519) HPKE, and the device list, recovery certificate and compaction records carry hybrid ECDSA P-256 + ML-DSA-65 signatures that devices verify in full.
 
-See PROJECT.md §5–§6 for the full design and its stated limitations.
+See [SECURITY_DESIGN.md](SECURITY_DESIGN.md) for the full design, what the server can and cannot see, and its stated limitations.
 
 ## Boundary rules
 

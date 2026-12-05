@@ -1,0 +1,898 @@
+# MindCore security design
+
+This document describes the security design of MindCore, the open-source security core of milliMind, an end-to-end encrypted journal for iPhone, iPad and Mac. It is written from the source in this package. Every mechanism names the file that implements it, so each claim can be checked against the code.
+
+Where the sync server's behaviour matters, it is described in sections marked **Server behaviour**. The server is not part of this package. Those sections say what the server does today. They are not guarantees that this package can enforce: the design assumes the server may be hostile.
+
+**Status.** The design has **not** been independently audited. Do not rely on it for real data until it has been. See [Known limitations](#14-known-limitations-and-what-is-not-built-yet).
+
+Paths are relative to `Sources/`. Byte layouts use `‖` for concatenation, `BE` for big-endian, and `lp(x)` for a 4-byte big-endian length followed by `x` (`Data.appendLengthPrefixed`, `MindCrypto/Extensions/Data+CanonicalEncoding.swift`). A UUID in a byte layout is its 16 raw bytes (`UUID.rawBytes`).
+
+## Contents
+
+1. [Threat model and goals](#1-threat-model-and-goals)
+2. [Key hierarchy](#2-key-hierarchy)
+3. [Record encryption](#3-record-encryption)
+4. [Device list and signatures](#4-device-list-and-signatures)
+5. [Pairing](#5-pairing)
+6. [Recovery](#6-recovery)
+7. [Sync envelopes and hash chains](#7-sync-envelopes-and-hash-chains)
+8. [Signed checkpoints](#8-signed-checkpoints)
+9. [Post-quantum hybrid design](#9-post-quantum-hybrid-design)
+10. [Backups, device transfer and the capture inbox](#10-backups-device-transfer-and-the-capture-inbox)
+11. [Job leases](#11-job-leases)
+12. [MindAPI: the network client](#12-mindapi-the-network-client)
+13. [What the server can and cannot see](#13-what-the-server-can-and-cannot-see)
+14. [Known limitations and what is not built yet](#14-known-limitations-and-what-is-not-built-yet)
+15. [Appendix: fixed labels and constants](#15-appendix-fixed-labels-and-constants)
+
+## Modules
+
+| Module | Responsibility |
+|---|---|
+| `MindCrypto` | Key epochs, HKDF domain separation, AES-GCM sealing, padding, X-Wing HPKE, hybrid signatures, recovery secret, backups, device transfer, capture inbox |
+| `MindSecurity` | Keychain storage, key tiers and access control |
+| `MindSync` | Device list, sync envelopes, hash chains, pairing, checkpoints, compaction |
+| `MindAPI` | The only networking code: HTTPS to one allowlisted host |
+
+The package has no third-party dependencies, and only `MindAPI` may use networking APIs. `Scripts/check-boundary.sh` enforces both.
+
+## 1. Threat model and goals
+
+### What it protects against
+
+The sync server is treated as untrusted for confidentiality, key distribution, device membership and the completeness of the change log. The same applies to anyone who controls or copies the server's storage, and to anyone on the network. The design aims to ensure that such a party cannot:
+
+- read journal content or learn record types (sections 3 and 7);
+- add a device to an account, or cause key material to be wrapped to a key it controls (sections 4 and 5);
+- silently drop, reorder, replay or roll back records, or fork the device list, without detection (sections 4, 7 and 8);
+- open anything it stores today with a future quantum computer (section 9).
+
+On the device, keys live in the keychain as `ThisDeviceOnly` items, never synchronised through iCloud Keychain and never included in device backups. A strict tier of keys needs the person present to be read (section 2.7).
+
+### Stated limits
+
+The design does not protect against:
+
+- a compromised, jailbroken or malware-infected device, or someone using an unlocked one;
+- metadata the server must see to work (section 13);
+- the integrity of the app binary itself. Whoever controls the signed app could ship code that reads keys or text. Publishing this package lets the security code be inspected; it cannot prove that a given binary was built from it;
+- the loss of every device and the recovery secret. Nothing can then restore the journal;
+- copies made outside this package's formats, such as plaintext exports.
+
+Further limits are listed in section 14.
+
+## 2. Key hierarchy
+
+```
+Device identity (per device, never leaves it)
+├── P-256 ECDSA signing key          ── record signatures; classical half of hybrid signatures
+├── ML-DSA-65 signing key            ── post-quantum half of hybrid signatures
+├── P-256 key-agreement key          ── pairing channel only
+└── X-Wing envelope key              ── receives key envelopes
+
+Key epoch N (per account, random, shared by trusted devices)
+├── root key (256-bit)  ── HKDF ──> journal-records, derived-records, device-list-details,
+│                                    checkpoints, job-keys, key-history, key-commitment, backups
+└── Session key (256-bit) ── HKDF ──> session-records
+
+Recovery secret (256-bit, written as 24 words)
+├── P-256 + ML-DSA-65 recovery signing key  ── signs the recovery certificate; may sign device-list entries
+├── X-Wing recovery key                     ── opens the recovery envelope, backups, Session space key copies
+└── P-256 recovery key-agreement key        ── opens version 1 backups and older Session space key copies only
+
+Local keys (per device, never synced)
+├── Session space key  ── seals Session space records at rest
+├── capture inbox key  ── seals Quick Capture files
+└── database key       ── (used by the app; MindCore only names its keychain item)
+```
+
+### 2.1 Device identity
+
+`MindCrypto/Models/DeviceIdentity.swift` holds a device ID and four keys. All are generated on the device when sync is turned on or pairing starts. The private keys never leave the device.
+
+| Key | Type | Where it lives | Public form | Used for |
+|---|---|---|---|---|
+| `signingKey` (`DeviceSigningKey.swift`) | P-256 ECDSA | Secure Enclave when available, else software | Compressed point, 33 bytes | Sync envelope signatures; classical half of hybrid signatures |
+| `postQuantumSigningKey` (`DevicePostQuantumSigningKey.swift`) | ML-DSA-65 (FIPS 204) | Secure Enclave if it will generate one, else software | Raw, 1,952 bytes | Post-quantum half of hybrid signatures |
+| `keyAgreementKey` (`DeviceKeyAgreementKey.swift`) | P-256 key agreement | Secure Enclave when available, else software | Compressed point, 33 bytes | First message of the pairing channel |
+| `envelopeKey` (`DeviceEnvelopeKey.swift`) | X-Wing (ML-KEM-768 + X25519) | Always software (the Secure Enclave cannot hold X-Wing keys) | Raw, 1,216 bytes | Receiving key envelopes |
+
+- Secure Enclave keys are created with access control `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` and `.privateKeyUsage` (`DeviceKeyAccess.backgroundUse()`, `MindCrypto/Models/DeviceKeyAccess.swift`), so background sync can sign without a prompt. The keychain stores only the enclave's encrypted handle, which is useless on any other device.
+- Each key's stored form is a kind byte (`DeviceKeyKind`: `1` software, `2` Secure Enclave) followed by the raw key, the enclave handle or, for ML-DSA and X-Wing software keys, the 32-byte seed.
+- `MindSecurity/Models/DeviceIdentityStore.swift` stores all four keys as one keychain item at the background tier: `0x02 ‖ lp(signing) ‖ lp(key agreement) ‖ lp(ML-DSA) ‖ lp(X-Wing)`. A version 1 item (two P-256 keys only) gains newly generated post-quantum keys the next time it is loaded.
+- `DevicePublicKeys` (`MindCrypto/Models/DevicePublicKeys.swift`) is everything about a device that may appear in the clear: its ID and the four public keys.
+
+A **hybrid signing key** (`HybridSigningKey.swift`, `HybridPublicKey.swift`) pairs the P-256 ECDSA key with the ML-DSA-65 key. A hybrid signature is the raw 64-byte ECDSA signature (`r ‖ s`, over SHA-256 of the message) followed by the 3,309-byte ML-DSA-65 signature: 3,373 bytes in all. `HybridPublicKey.isValidSignature` returns true only if the length is exact and **both** halves verify.
+
+### 2.2 Key epochs
+
+`MindCrypto/Models/KeyEpoch.swift`. An account's content keys are organised in numbered epochs (`UInt32`). Each epoch has:
+
+- a **root key**: 256 bits from the system CSPRNG (`SymmetricKey(size: .bits256)`);
+- a **Session key**: a second, independent 256-bit random key. It is not derived from the root key, so holding the root key does not give the Session key.
+
+`KeyEpoch.generate(number:)` always draws fresh randomness. A new epoch is never derived from an earlier one, so holding epoch N reveals nothing about epoch N+1.
+
+**Epoch commitment.** `KeyEpoch.commitment` is `HMAC-SHA256(key: key(for: .keyCommitment), message: "milliMind.v1.epoch-commitment" ‖ BE32(number))`: 32 bytes. It is published in the signed device list (the genesis entry for epoch 1, a `rotateEpoch` entry after that). A device that receives epoch keys from any source checks them against this commitment before using them, so it can confirm it holds the right keys without the keys being revealed.
+
+### 2.3 HKDF domain separation
+
+`KeyEpoch.key(for:)` derives a 32-byte key per domain with HKDF-SHA256:
+
+- input key material: the root key, or the Session key for `sessionRecords`;
+- salt: none;
+- info: the domain's UTF-8 label followed by `BE32(epoch number)`.
+
+The labels are in `MindCrypto/Enums/KeyDomain.swift`. Each is fixed once shipped.
+
+| `KeyDomain` case | Info label | Input key | Used by (in MindCore) |
+|---|---|---|---|
+| `journalRecords` | `milliMind.v1.journal-records` | root | `EnvelopeAuthor`, `EnvelopeReader`: every sync record |
+| `derivedRecords` | `milliMind.v1.derived-records` | root | Not used in MindCore (reserved) |
+| `deviceListDetails` | `milliMind.v1.device-list-details` | root | `DeviceDetails`: device names and models |
+| `checkpoints` | `milliMind.v1.checkpoints` | root | Not used in MindCore (reserved); checkpoint records travel under `journalRecords` |
+| `jobKeys` | `milliMind.v1.job-keys` | root | `JobKey` |
+| `keyHistory` | `milliMind.v1.key-history` | root | `KeyHistoryEnvelope` |
+| `sessionRecords` | `milliMind.v1.session-records` | Session | Not used in MindCore (reserved) |
+| `keyCommitment` | `milliMind.v1.key-commitment` | root | `KeyEpoch.commitment` |
+| `backups` | `milliMind.v1.backups` | root | `JournalBackup` epoch recipient |
+
+An epoch loaded for background work holds only the root key (`KeyEpoch.init(number:rootKey:)`); asking it for `sessionRecords` is a programming error and stops the process.
+
+### 2.4 Key envelopes and key history
+
+**Key envelope** (`MindCrypto/Models/KeyEnvelope.swift`, version 2). An epoch's keys wrapped to one device:
+
+- plaintext: `BE32(epoch number) ‖ root key (32) ‖ Session key (32)`, 68 bytes;
+- HPKE base mode with X-Wing (`PostQuantumKEM`) to the recipient's envelope public key, info `"milliMind key envelope v2"`;
+- associated data: `lp("milliMind key envelope v2") ‖ accountID ‖ recipientDeviceID ‖ BE32(epoch number)`;
+- stored form: `accountID`, `recipientDeviceID`, `epochNumber`, `encapsulatedKey` (1,120 bytes), `ciphertext` (84 bytes).
+
+Opening checks that the recipient is this device and that the epoch number inside matches the one outside. An envelope says nothing about who made it. The recipient trusts the keys only after checking `KeyEpoch.commitment` against its own verified device list. Envelopes are sealed only to devices in the sealing device's own verified list (`VerifiedDeviceList` is the only source of device keys; section 4).
+
+**Key history envelope** (`MindCrypto/Models/KeyHistoryEnvelope.swift`). Published with each rotation, so a device added later, which receives only the current epoch, can still read older records:
+
+- plaintext: for each earlier epoch, in ascending order, the same 68-byte record as above;
+- AES-256-GCM under `key(for: .keyHistory)` of the newer epoch, random 96-bit nonce;
+- associated data: `lp("milliMind key history v1") ‖ accountID ‖ BE32(epoch number)`.
+
+Each epoch recovered from a key history must be checked against its commitment in the verified device list before use; the envelope itself does not do this.
+
+### 2.5 Session space key
+
+`MindCrypto/Models/SessionSpaceKey.swift`. A local, per-device key for Session space content at rest. It is distinct from the epoch Session key and never leaves the device in the clear.
+
+- 256 bits from the system CSPRNG, created the first time Session space opens.
+- Record key: HKDF-SHA256 with info `"milliMind.v1.session-space"`, no salt.
+- Each record: `0x01 ‖ nonce (12) ‖ ciphertext ‖ tag (16)`, AES-256-GCM with associated data `"milliMind.v1.session-space" ‖ 0x01 ‖ recordID`. A sealed record cannot be moved to another record ID.
+- Stored only at the strict tier (`MindSecurity/Models/SessionSpaceKeyStore.swift`; section 2.7). Adding it fails on a device without a passcode.
+
+A copy that only the recovery secret opens, so encrypted backups can carry sealed sessions, is described in section 6.4.
+
+### 2.6 Capture inbox key
+
+`MindCrypto/Models/CaptureInboxKey.swift`. A per-device key pair that Quick Capture seals to while the app is locked. New keys are X-Wing. An older X25519 key is still read, and kept only until the captures sealed to it are opened. Stored form: X25519 raw (32 bytes), or `0x02 ‖ X-Wing seed (32)`. Section 10.3 describes the file format.
+
+### 2.7 Keychain storage and tiers
+
+`MindSecurity/Models/KeychainStore.swift`, `KeychainQuery.swift`, `Enums/KeyTier.swift`, `Enums/KeyProtection.swift`.
+
+Every item is a generic password in service `milliMind.keys`, with `kSecUseDataProtectionKeychain = true` (never the legacy macOS file keychain) and `kSecAttrSynchronizable = false`. Every accessibility class is `ThisDeviceOnly`. Adding an item never overwrites an existing one (`KeychainError.duplicateItem`). Protection changes use a single in-place `SecItemUpdate` (`updateProtection`), so a key is never deleted and re-added.
+
+| Protection (`KeyProtection`) | Accessibility | Access control flags | Meaning |
+|---|---|---|---|
+| `.background` (`KeyTier.background`) | `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` | none | Readable by background work once the device has been unlocked since start-up |
+| `.userPresence` (`KeyTier.strict`) | `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` | `.userPresence` | Device unlocked now, and biometrics or the device passcode |
+| `.biometryOnly` | `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` | `.biometryCurrentSet` | Biometrics only; invalidated if enrolled biometrics change |
+| `.appPassword(allowsBiometry: false)` | `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` | `.applicationPassword` | The app's own passcode, supplied through an `LAContext`; the device passcode is not enough |
+| `.appPassword(allowsBiometry: true)` | `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` | `[.biometryAny, .or, .applicationPassword]` | Either; defined but the stores in this package use separate copies instead |
+
+Where each key is kept, as MindSecurity stores it:
+
+| Item (`KeyAccount`) | Stored by | Protection |
+|---|---|---|
+| `device-identity.v1` | `DeviceIdentityStore` | Background |
+| `epoch-root.<n>.v1` | `EpochKeyStore.save` | Background |
+| `epoch-root.<n>.v1.passcode` | `EpochKeyStore.savePasscodeCopy` | App passcode only |
+| `epoch-session.<n>.v1` | `EpochKeyStore.save` | Strict (user presence). If it can't be stored (no device passcode), `save` returns `false` and the key stays only in this device's key envelope on the server |
+| `session-space.v1` | `SessionSpaceKeyStore.create()` | Strict (user presence) |
+| `session-space.v1` and `.passcode` | `SessionSpaceKeyStore.create(passcodeContext:biometrics:)` | Biometrics-only main copy (if biometrics are on), plus a passcode-only copy |
+| `sync-setup-pending.v1` | `PendingSyncSetupStore` | Background; holds the recovery secret and epoch 1 only while sync setup uploads them, then deleted |
+| `epoch-pending.v1` | `PendingEpochStore` | Background; holds a new epoch until a rotation is fully published, then deleted |
+
+`KeyAccount.swift` also names items the app stores outside this package (the database key, device ID, capture inbox keys, the app-lock item, Strict Mode and passcode markers, the sync session and sync state). Its comments state their intended tiers; MindCore does not enforce them. The markers record whether a feature is on; deleting one cannot weaken a key, because the protection lives on the key items.
+
+## 3. Record encryption
+
+### 3.1 Envelope header
+
+`MindCrypto/Models/EnvelopeHeader.swift`. The server-visible header of a sync envelope:
+
+| Field | Type | Notes |
+|---|---|---|
+| `envelopeID` | UUID | Random per envelope (`UUID()`), unrelated to the record's ID |
+| `authorDeviceID` | UUID | The signing device |
+| `deviceSeq` | UInt64 | Position in the author's chain, from 1 |
+| `prevEnvelopeHash` | 32 bytes | Hash of the author's previous envelope; 32 zero bytes for the first |
+| `keyEpoch` | UInt32 | The epoch whose key sealed it |
+
+The header's canonical encoding, used as AEAD associated data (`authenticatedData(accountID:)`):
+
+```
+"milliMind.v1.envelope" ‖ 0x01 (format version) ‖ accountID ‖ envelopeID ‖ authorDeviceID
+  ‖ BE64(deviceSeq) ‖ lp(prevEnvelopeHash) ‖ BE32(keyEpoch)
+```
+
+### 3.2 Sealing
+
+`MindCrypto/Models/EnvelopeSealer.swift`:
+
+1. Pad the plaintext (section 3.3).
+2. AES-256-GCM under the epoch's `journalRecords` key (`MindSync/Models/EnvelopeAuthor.swift`), with a fresh random 96-bit nonce (`AES.GCM.Nonce()`) and the header encoding above as associated data. The account ID is bound in, so a ciphertext cannot be moved to another header, epoch or account.
+3. Output the combined form: `nonce (12) ‖ ciphertext ‖ tag (16)`.
+
+Opening verifies the tag, then removes and checks the padding. Any mismatch of ciphertext, header, account or key throws.
+
+### 3.3 Padding
+
+`MindCrypto/Models/Padding.swift`. Format: `BE32(plaintext length) ‖ plaintext ‖ zero bytes`, up to the padded size.
+
+- Buckets: 1, 2, 4, 8, 16, 32 and 64 KiB (1,024 to 65,536 bytes).
+- Rule: `needed = plaintext length + 4`. The padded size is the smallest bucket that is at least `needed`. Above 64 KiB, `needed` is rounded up to the next multiple of 65,536 bytes.
+- The largest accepted plaintext is 16 MiB minus 4 bytes (`maximumPlaintextSize`).
+- Unpadding rejects a length prefix that runs past the end, and any non-zero padding byte.
+
+So an envelope's ciphertext is the padded size plus 28 bytes (nonce and tag). The bucket values are marked provisional in the source.
+
+Padding is applied to sync records, device details (section 4.1) and captures (section 10.3). It is not applied to backup contents, Session space records, pairing messages or transfer messages.
+
+**Server behaviour.** The server refuses envelope ciphertext over 1 MiB + 64 bytes, so in practice a sync record's padded plaintext is at most 1 MiB.
+
+### 3.4 What is inside and outside the ciphertext
+
+`MindSync/Models/SyncRecord.swift` is the plaintext of every envelope, encoded as JSON with sorted keys.
+
+| Outside: visible to the server | Inside: sealed |
+|---|---|
+| `envelopeID`, `authorDeviceID`, `deviceSeq`, `prevEnvelopeHash`, `keyEpoch` | `recordType` (for example a journal entry, a tombstone or a checkpoint) |
+| Ciphertext length (a padding bucket + 28) | `recordID` |
+| `signature` (64 bytes) | `schemaVersion` |
+| `serverSeq` and `receivedDay`, both assigned by the server and not authenticated | `deviceListHead`: the device-list head the author had verified |
+| | `payload`, whose format belongs to the record type |
+
+Timestamps, tombstone state and any relationships between records are part of the payload. Their format is defined by the app, not by MindCore.
+
+## 4. Device list and signatures
+
+The device list decides which devices belong to an account. It is an append-only, hash-chained log of entries that devices create and sign. The server stores and relays it but cannot author an entry that devices will accept.
+
+### 4.1 Entry format
+
+`MindSync/Models/DeviceListEntry.swift`. Actions (`MindSync/Enums/DeviceListAction.swift`): `genesis`, `addDevice`, `revokeDevice`, `rotateEpoch`, `rotateRecovery`.
+
+Fields: `seq`, `prevEntryHash`, `action`, and, depending on the action, `subjectDeviceID`, the subject's four public keys, both halves of a recovery signing key, `epochNumber`, `epochCommitment`, `revokedAfterDeviceSeq`, then `signerDeviceID` (`nil` when the recovery key signs), `timestamp` (signed at millisecond precision), `encryptedDetails` and `signature` (hybrid, 3,373 bytes).
+
+The signed content (`signedContent(accountID:)`) is every field except the signature, in a fixed encoding. Each optional field is a presence byte (`0` or `1`) followed by the value, so an absent field can never be confused with an empty one:
+
+```
+lp("milliMind.v2.device-list-entry") ‖ accountID ‖ BE64(seq) ‖ lp(prevEntryHash) ‖ lp(action)
+  ‖ opt(subjectDeviceID) ‖ opt(lp(subject signing key)) ‖ opt(lp(subject key-agreement key))
+  ‖ opt(lp(subject ML-DSA key)) ‖ opt(lp(subject X-Wing key))
+  ‖ opt(lp(recovery P-256 key)) ‖ opt(lp(recovery ML-DSA key))
+  ‖ opt(BE32(epochNumber)) ‖ opt(lp(epochCommitment)) ‖ opt(BE64(revokedAfterDeviceSeq))
+  ‖ opt(signerDeviceID) ‖ BE64(timestamp in ms) ‖ opt(lp(encryptedDetails))
+```
+
+The account ID is bound in, so an entry cannot be replayed into another account's list.
+
+**Device details** (`MindSync/Models/DeviceDetails.swift`). A device's name and model appear only in `encryptedDetails`: `BE32(epoch number) ‖ AES-GCM combined box` over the padded JSON, under the epoch's `deviceListDetails` key, with associated data `lp("milliMind.v1.device-details") ‖ accountID ‖ deviceID ‖ BE32(epoch number)`.
+
+### 4.2 Hash chain
+
+`hash(accountID:)` is SHA-256 of the signed content. The signature is left out, so re-encoding a valid ECDSA signature cannot make an entry look like a different one. Each entry's `prevEntryHash` is the previous entry's hash; the genesis entry's is 32 zero bytes. `DeviceListHead` (`seq`, `entryHash`) names a position.
+
+### 4.3 Verification rules
+
+`MindSync/Models/VerifiedDeviceList.swift` verifies a list entry by entry from the genesis entry. It is the only source of truth for which devices are trusted. Code that wraps keys to a device, or accepts its records, must look the device up here and never trust a server-supplied list, authorisation state or public key.
+
+**Genesis entry.** It must have `seq` 1, the zero `prevEntryHash` and action `genesis`; a complete, well-formed set of subject keys; `signerDeviceID` equal to the subject (self-signed); both recovery key halves, well formed; `epochNumber` 1 with a 32-byte commitment; no `revokedAfterDeviceSeq`; and a valid hybrid signature by the subject's keys.
+
+**Every later entry** must have `seq` one more than the head and `prevEntryHash` equal to the head's hash. Then:
+
+- **Signer.** If `signerDeviceID` is set, that device must be trusted at this point (not revoked, not unknown). If it is `nil`, the current recovery signing key is the signer. Both halves of the hybrid signature must verify against the signer's keys.
+- **Pending rotation.** After a `revokeDevice`, only another `revokeDevice` or a `rotateEpoch` may follow (`DeviceListError.rotationRequired`).
+- **`genesis`** is refused after position 1.
+- **`addDevice`**: a complete, well-formed set of subject keys; no recovery, epoch or revocation fields; a device ID never used before (trusted or revoked); and a P-256 signing key not used by any listed device, any revoked device or the recovery key.
+- **`revokeDevice`**: the subject is currently trusted; `revokedAfterDeviceSeq` is present (the last of its envelopes to accept); the subject signing key is absent or matches; no other key, recovery or epoch fields. The device moves to `revoked` and the list then requires a rotation.
+- **`rotateEpoch`**: `epochNumber` is exactly the current epoch plus one, with a 32-byte commitment, and no subject, key, recovery or revocation fields. The list records the epoch's commitment and the position where it began (`epochStartSeqs`).
+- **`rotateRecovery`**: both halves of a new recovery signing key, well formed, each different from the current one, and no other fields.
+
+On any failure the list is unchanged and a `DeviceListError` is thrown (`MindSync/Enums/DeviceListError.swift`). Every case except `empty` is marked as a security alert, to be shown and never resolved automatically.
+
+**Who may sign what.** Any currently trusted device may sign any non-genesis action, including revoking itself or another device. The recovery signing key may also sign any non-genesis action. In practice it is used for the `addDevice` entry of a recovering device when no trusted device remains (section 6).
+
+### 4.4 Pinned head, forks and rollback
+
+Each device pins the head it last verified. `VerifiedDeviceList.verify(_:accountID:pinnedHead:)` throws:
+
+- `fork` if the entry at the pinned position has a different hash;
+- `rollback` if the list ends before the pinned position.
+
+A device that has no pin yet (a first verification) accepts the genesis entry it is given. Pairing anchors that first verification with the head received over the authenticated pairing channel (section 5). A recovering device can anchor it by comparing the list's recovery signing key with the one its words derive (`RecoverySecret.hybridSigningPublicKey`); that comparison is the caller's job.
+
+### 4.5 Making entries
+
+`MindSync/Models/DeviceListAuthor.swift` makes signed entries and checks each against the author's own verified list before returning it, so a device cannot publish an entry other devices would reject. `DeviceListSigner` is either a device's hybrid key or the recovery hybrid key.
+
+### 4.6 Revocation and rotation
+
+A revocation records `revokedAfterDeviceSeq`. Envelopes from the revoked device up to that position are still accepted; later ones are rejected (section 7.4). The list then refuses anything but further revocations or a `rotateEpoch`. A rotation:
+
+1. generates a fresh epoch (`KeyEpoch.generate`), held in `PendingEpochStore` until every later step is on the server;
+2. appends `rotateEpoch` with the new epoch's commitment;
+3. seals a key envelope to each device in the returned verified list;
+4. seals a key history envelope holding all earlier epochs under the new epoch;
+5. seals a new recovery envelope to the certified recovery public key (section 6.3).
+
+A revoked device can no longer read anything sealed under the new epoch. It keeps whatever it downloaded before. Older envelopes remain readable to anyone who holds the old keys and a copy of the server's data, until they are compacted (section 7.6).
+
+**Server behaviour.** The server re-verifies each appended entry with the same rules as a port of `VerifiedDeviceList`, but checks only the ECDSA half of each hybrid signature, plus the size of the ML-DSA half and of the post-quantum keys. Only the device named in a genesis entry may start a list. A second, different entry at an existing position is refused. The server keeps an advisory table of listed and revoked devices, which it uses to refuse revoked devices' tokens and to refuse sync calls from devices not in the list. Clients never trust that table.
+
+## 5. Pairing
+
+Pairing adds a device to an account. It requires a QR code scan: one device shows the code, the other scans it, in whichever direction has a usable camera.
+
+### 5.1 QR invitation
+
+`MindSync/Models/PairingInvitation.swift`. Binary form, 143 bytes:
+
+| Bytes | Field |
+|---|---|
+| 3 | `"MMP"` |
+| 1 | Version (`1`) |
+| 1 | Role of the displaying device (`PairingRole`: `1` new device, `2` trusted device) |
+| 16 | Request ID (the server's pairing relay request) |
+| 16 | Displaying device's ID |
+| 33 | Displaying device's P-256 signing public key |
+| 33 | Displaying device's P-256 key-agreement public key |
+| 32 | One-time pairing secret, 256 bits from the system CSPRNG |
+| 8 | Expiry, `BE64` seconds since 1970 |
+
+The QR text is `"MMPAIR:"` followed by base64url of the binary form, without padding. The lifetime is clamped to between 1 second and 5 minutes. The post-quantum public keys are too large for a QR code; they travel inside the channel (section 5.3). The pairing secret is never sent to the server.
+
+### 5.2 Channel cryptography
+
+`MindSync/Models/PairingChannel.swift`.
+
+**First message** (scanner to displayer). HPKE in PSK mode (RFC 9180) with ciphersuite `P256_SHA256_AES_GCM_256` (DHKEM(P-256), HKDF-SHA256, AES-256-GCM):
+
+- recipient: the displaying device's key-agreement public key from the code;
+- info: `"milliMind pairing v1"`;
+- PSK: the pairing secret; PSK ID: the request ID;
+- associated data: the whole binary invitation;
+- wire form: `encapsulated key (65) ‖ ciphertext ‖ tag`.
+
+So the first message opens only on the device that showed the code, and only if it was sealed by someone who saw the code. Both ends refuse an expired invitation. `PairingHost` (`MindSync/Models/PairingHost.swift`) accepts exactly one first message per code; a second is refused even if valid (`PairingError.alreadyUsed`).
+
+**Later messages**, in both directions. Both ends export a 32-byte secret from the HPKE context with context `"milliMind pairing channel v1"`, then derive one key per direction with HKDF-SHA256 and info `"milliMind pairing scanner-to-displayer"` or `"milliMind pairing displayer-to-scanner"`. Each message is:
+
+```
+BE64(counter) ‖ AES-256-GCM ciphertext ‖ tag
+nonce = 4 zero bytes ‖ BE64(counter);  associated data = requestID ‖ BE64(counter)
+```
+
+Counters start at 1 in each direction. A message is opened only if its counter is exactly one more than the last one received, so a replayed, dropped or reordered message is refused.
+
+### 5.3 Message flow
+
+Messages (`MindSync/Enums/PairingMessage.swift`) are `scanned`, `hello`, `welcome` and `declined`, JSON-encoded inside the channel.
+
+1. The new device signs in and the server opens a relay request (`PairingTicket`).
+2. One device shows the code; the other scans it.
+   - If the new device scans, it sends `hello` as the first message.
+   - If the trusted device scans, it sends `scanned` as the first message, and the new device answers with `hello`.
+3. `hello` (`PairingHello`) carries the new device's full `DevicePublicKeys`, including its ML-DSA-65 and X-Wing keys, and its `DeviceDetails` (name and model) for the trusted device to show.
+4. The trusted device's user confirms. The app then calls `Pairing.approve` (`MindSync/Models/Pairing.swift`), which:
+   - if the new device showed the code, checks that the `hello` keys match the code's device ID and P-256 keys (`keyMismatch` otherwise), so a relayed `hello` cannot swap them;
+   - checks that every key in the `hello` is well formed;
+   - checks that the epoch it holds is the list's current epoch and matches its commitment;
+   - appends a signed `addDevice` entry, with the details sealed under the epoch's device-details key;
+   - seals a key envelope for the current epoch to the new device's X-Wing envelope key.
+5. The trusted device sends `welcome` (`PairingWelcome`: account ID, the new device-list head, the key envelope), or `declined`.
+6. The new device calls `Pairing.complete`, which:
+   - fetches and verifies the whole device list, pinned at the `welcome` head;
+   - checks that the list trusts this device with exactly its own public keys (`notAdded` otherwise);
+   - opens the key envelope and checks the epoch against the list's commitment (`wrongEpochKeys` otherwise).
+
+   Only then may sync begin.
+
+### 5.4 What proves possession
+
+- **The QR secret.** Every relayed message needs it. Without it, a party (including the server) can neither read nor forge any pairing message. This is what proves the other device was physically present.
+- **The displaying device's key-agreement private key.** Only that device can open the first message. Its public key is in the code, so it cannot be substituted.
+- **The new device's keys** are bound by the channel and, when the new device shows the code, by the match against the code. The `hello` is not signed by the new device's own keys, so pairing does not separately prove possession of those private keys. A device that does not hold them cannot use the resulting membership.
+- **The epoch keys** are bound to the signed device list by the commitment check on both sides.
+
+**Server behaviour.** The relay stores ciphertext only. A request expires 10 minutes after it is opened; expired requests and their messages are deleted when the account next opens one, or by a daily clean-up. Each request holds at most 16 messages of up to 64 KiB, and an account may have 5 open requests.
+
+## 6. Recovery
+
+### 6.1 The recovery secret
+
+`MindCrypto/Models/RecoverySecret.swift`. The secret is 256 bits from the system CSPRNG. It is always generated by the app, never chosen by the person: the recovery envelope it protects is stored on the server, so a guessable secret could be attacked offline there.
+
+It is written as 24 words using the BIP-39 encoding: 256 bits of entropy plus an 8-bit checksum (the first byte of SHA-256 of the entropy), 11 bits per word. The word list (`MindCrypto/Enums/RecoveryWordList.swift`) is the BIP-39 English list of 2,048 words; its source file's SHA-256 is recorded in the file header. Nothing else from BIP-39 is used: the words are not run through PBKDF2.
+
+Reading words ignores case, surrounding spaces and line breaks (`init(words:)`), or any non-letter characters when pasted as text (`init(text:)`). Errors distinguish a wrong word count, an unknown word at a position, and a checksum mismatch (`RecoverySecretError`).
+
+### 6.2 Keys derived from the secret
+
+All by HKDF-SHA256 with the 32-byte entropy as input key material and no salt:
+
+| Key | Info | Notes |
+|---|---|---|
+| Recovery signing key, P-256 half | `"milliMind.v1.recovery-signing"` ‖ counter byte | Counter from 0 until the output is a valid P-256 scalar |
+| Recovery signing key, ML-DSA-65 half | `"milliMind.v2.recovery-mldsa"` | 32-byte seed |
+| X-Wing recovery key | `"milliMind.v2.recovery-xwing"` | 32-byte seed |
+| P-256 recovery key-agreement key (legacy) | `"milliMind.v1.recovery-key-agreement"` ‖ counter byte | Kept only to open version 1 backups and older Session space key copies |
+
+The two signing halves form the recovery `HybridSigningKey`. Its public halves are recorded in the genesis entry and replaced by `rotateRecovery`. `RecoverySecret.matches` compares the derived P-256 signing public keys, not the words.
+
+### 6.3 Recovery certificate and recovery envelope
+
+**Recovery key certificate** (`MindCrypto/Models/RecoveryKeyCertificate.swift`). The X-Wing recovery public key, hybrid-signed by the recovery signing key:
+
+```
+signed content = lp("milliMind recovery key v2") ‖ accountID ‖ lp(X-Wing public key)
+```
+
+The device holding the secret makes it when sync is turned on. `isValid(recoverySigningKey:accountID:)` checks the account, that the key is a well-formed X-Wing key, and both signature halves against the recovery signing key in the verified device list. With a valid certificate, any trusted device can seal a new epoch to the recovery key after a rotation without knowing the secret, and a substituted key is caught.
+
+**Recovery envelope** (`MindCrypto/Models/RecoveryEnvelope.swift`, version 3). The current epoch's keys, sealed to the certified recovery key and stored on the server:
+
+- plaintext: `BE32(epoch number) ‖ root key ‖ Session key` (68 bytes);
+- HPKE base mode with X-Wing, info `"milliMind recovery envelope v3"`;
+- associated data: `lp("milliMind recovery envelope v1") ‖ accountID ‖ BE32(epoch number)`;
+- carries the certificate it was sealed to.
+
+The envelope says nothing about who made it. A recovering device trusts the keys only after checking `KeyEpoch.commitment` against the verified device list.
+
+### 6.4 What the words open
+
+- **The recovery envelope**: the current epoch, and through the key history envelopes on the server, every earlier epoch still held there.
+- **Encrypted backups**: through the recovery recipient (section 10.1).
+- **Session space key copies** (`MindCrypto/Models/WrappedSessionSpaceKey.swift`): the Session space key HPKE-sealed with X-Wing to the recovery public key, info `"milliMind.v2.session-space-backup"`, with the recovery public key itself as associated data. Older copies sealed to the P-256 key (info `"milliMind.v1.session-space-backup"`) still open. On restore the copy is opened, each session is opened and sealed again under the new device's own key, and the copy is never stored as the new device's key.
+- **Account membership**: the recovery signing key can sign device-list entries, such as adding a recovering device when no trusted device remains. A recovery is then followed by a rotation.
+
+Anyone who holds the 24 words therefore holds the whole journal and control of the account's device list.
+
+**Server behaviour.** The server keeps one recovery envelope per account and never replaces it with one for an older epoch. It can be downloaded by any signed-in session on the account with an active subscription, because a recovering device is not yet in the device list. The server checks the field sizes but cannot open the envelope.
+
+## 7. Sync envelopes and hash chains
+
+### 7.1 Writing
+
+`MindSync/Models/EnvelopeAuthor.swift`, `SyncEnvelope.swift`:
+
+1. Build the header: `deviceSeq` is the previous position plus 1 (1 for the first); `prevEnvelopeHash` is the previous envelope's hash (32 zero bytes for the first).
+2. Seal the encoded `SyncRecord` under the epoch's `journalRecords` key (section 3).
+3. Sign `signedContent = header encoding ‖ ciphertext` with the device's P-256 ECDSA key (encrypt-then-sign). The signature is raw `r ‖ s`, 64 bytes.
+4. The envelope hash is `SHA-256(signedContent)`; it becomes the next envelope's `prevEnvelopeHash`, and the author's new `SyncCheckpoint`.
+
+Because the signature covers the ciphertext and the header, holding the shared content key is not enough to forge a record from another device.
+
+### 7.2 Reading
+
+`MindSync/Models/EnvelopeReader.swift` checks, in this order, and decrypts nothing until the first four pass:
+
+1. **Author.** The author is trusted in this device's verified list, or was revoked and this envelope's `deviceSeq` is at or before the revocation cutoff. Otherwise `unknownAuthor` or `afterRevocation`.
+2. **Signature.** ECDSA by the author's listed signing key. Otherwise `badSignature`.
+3. **Chain.** `ChainVerifier` (section 7.3).
+4. **Epoch.** The epoch is in the list, and this device's keys for it match the list's commitment. Otherwise `unknownEpoch`.
+5. **Decrypt** and decode the `SyncRecord`. Otherwise `unreadable`.
+6. **Stale epoch.** If the author had already seen a `rotateEpoch` to a newer epoch (judged from the device-list head inside the record), a record under the older epoch is refused (`staleEpoch`). After a removal, nothing new uses old keys.
+7. **Head.** The record's device-list head must be in this device's list. A head beyond this device's list means its list is behind (`needsNewerDeviceList`); a head at a known position with a different hash is refused.
+
+Rejections (`MindSync/Enums/EnvelopeRejection.swift`) are security problems to surface, never to skip quietly.
+
+### 7.3 Per-author chains
+
+`MindSync/Models/ChainVerifier.swift` compares an envelope with the author's last verified position (`SyncCheckpoint`: author, `deviceSeq`, envelope hash):
+
+| Condition | Result |
+|---|---|
+| Same `deviceSeq` as the checkpoint, same hash | `replay`: ignore |
+| Same `deviceSeq` as the checkpoint, different hash | `fork`: security alert |
+| `deviceSeq` below the checkpoint | `replay` (history before the checkpoint is not kept here) |
+| `deviceSeq` more than one past the checkpoint | `gap(expected:)`: earlier envelopes missing |
+| Next `deviceSeq`, `prevEnvelopeHash` matches | `accept` |
+| Next `deviceSeq`, `prevEnvelopeHash` differs | `fork` |
+
+### 7.4 What this detects
+
+- **Forged records:** the signature fails, or the author is not in the verified list.
+- **Replayed records:** an already-seen position is ignored. Ordering of record versions lives inside the authenticated payload.
+- **Reordered records:** an envelope out of order is a gap until the earlier ones arrive.
+- **Withheld records in the middle of a chain:** the next envelope shows a gap. Deletions are tombstone records in the same chain, so withholding one also leaves a gap.
+- **Two histories for one author:** a fork.
+- **Records from a revoked device after its cutoff:** rejected.
+- **Old keys after a removal:** stale-epoch records are refused.
+
+What chains alone cannot detect is the server stopping before the **end** of a chain. Signed checkpoints address that (section 8).
+
+### 7.5 Server behaviour
+
+On push the server checks that the caller is a listed device, that no rotation is pending, that each envelope's author is the caller, that its epoch is not above the current one or below a retired one, the ECDSA signature against the caller's listed key, and chain continuity (refusing gaps and forks). It then assigns `serverSeq`, the account-wide order, and `receivedDay` (a UTC date). A batch is all or nothing, and pushing the same envelope again returns its original `serverSeq`. Clients verify everything again on pull.
+
+### 7.6 Compaction
+
+`MindSync/Models/CompactionRecord.swift`. After a device has sealed everything again under a newer epoch, it signs a statement that the server may delete every envelope under an epoch below `retireBelowEpoch`, up to `throughServerSeq`.
+
+- Deleting the start of a chain would leave readers unable to link the rest, so the record carries an **anchor** for every author whose chain no longer starts at its first envelope: the last deleted position, as the signer verified it. A reader that starts from scratch begins each author's chain at its anchor instead of at the zero hash. Anchors from earlier compactions are carried forward, so the newest record is enough.
+- Signed content:
+
+  ```
+  "milliMind.v2.compaction" ‖ 0x02 ‖ accountID ‖ signerDeviceID ‖ BE64(head seq) ‖ lp(head hash)
+    ‖ BE32(retireBelowEpoch) ‖ BE64(throughServerSeq) ‖ BE32(anchor count)
+    ‖ for each anchor, ordered by author ID: authorDeviceID ‖ BE64(deviceSeq) ‖ lp(envelope hash)
+  ```
+
+- The signature is hybrid. `isValid(in:)` requires: the same account; a device-list head this device's list contains; `2 ≤ retireBelowEpoch ≤` the current epoch, with that epoch already started at or before the record's head; unique anchors; and a signer who is trusted now, or was revoked only after the record's head. Both signature halves must verify.
+
+**Server behaviour.** The server accepts a compaction only from the signing device, checks the ECDSA half against its listed key, checks the head, refuses a record older than the last one, and deletes the covered envelopes only if they form a prefix of each author's chain and the anchors match the last deleted positions. When no envelope under a retired epoch remains, it also deletes those epochs' key envelopes, key history and older recovery envelopes, and refuses later pushes under them. Pull responses then carry `compactedThrough` and `keysRetiredBelow`.
+
+## 8. Signed checkpoints
+
+`MindSync/Models/CheckpointRecord.swift`, `CheckpointAudit.swift`.
+
+A checkpoint is a device's signed statement of how far it has verified every author's chain. It travels as an ordinary sync record (`recordType` `"syncCheckpoint"`, schema version 1) in the signer's own chain, so the server cannot tell it from any other record.
+
+### 8.1 What is signed
+
+- the account and signer;
+- the device-list head the signer had verified;
+- `throughServerSeq`: the signer's pull cursor when it signed;
+- `positions`: each author's last verified position (`deviceSeq` and envelope hash), ordered by author ID. The signer's own position is the envelope just before the one carrying the checkpoint.
+
+```
+"milliMind.v2.checkpoint" ‖ 0x01 ‖ accountID ‖ signerDeviceID ‖ BE64(head seq) ‖ lp(head hash)
+  ‖ BE64(throughServerSeq) ‖ BE32(position count)
+  ‖ for each position: authorDeviceID ‖ BE64(deviceSeq) ‖ lp(envelope hash)
+```
+
+The signature is hybrid. `isValid(in:header:)` requires: the same account; a signer equal to the carrying envelope's author; a head this device's list contains; unique authors, each position at least 1 with a 32-byte hash; the signer's own position equal to the carrying envelope's predecessor (absent if the carrying envelope is the signer's first); and a signer trusted now or revoked only after the checkpoint's head. Both signature halves must verify.
+
+### 8.2 What it detects
+
+`CheckpointAudit` compares other devices' checkpoints with this device's own verified positions. Each finding is evidence of a misbehaving server, not a guess:
+
+- **Fork** (`contradicts`): a trusted device verified a different envelope at a position this device also verified.
+- **Withheld from this device** (`withheldAuthors`): another device has verified more of an author's chain than this device has, although this device has read the whole log past that checkpoint. A revoked author counts only up to its cutoff. Call it only after a pull that reached the end of the log without a problem.
+- **Withheld from another device** (`wasWithheld`): this device's next envelope was stored at a `serverSeq` at or before the other device's `throughServerSeq`, yet the other device vouches for less of this device's chain. The author can see what the victim cannot.
+
+Because each position names an envelope hash, and each envelope hash commits to the whole chain before it, a checkpoint's hybrid signature also covers every earlier record in every chain it lists. This gives a post-quantum signature over many records at once, while each envelope's own signature stays ECDSA only (section 9).
+
+When a device publishes checkpoints, and how the app acts on findings, is decided outside MindCore. The limits of this mechanism are in section 14.
+
+## 9. Post-quantum hybrid design
+
+The aim is that nothing stored on the server or in a backup today can be opened by a future quantum computer ("harvest now, decrypt later"), and that forging a membership change would need both a classical and a post-quantum algorithm broken.
+
+### 9.1 X-Wing HPKE
+
+`MindCrypto/Models/PostQuantumKEM.swift`. HPKE base mode (RFC 9180) with ciphersuite `XWingMLKEM768X25519_SHA256_AES_GCM_256`: the X-Wing KEM (ML-KEM-768 combined with X25519), HKDF-SHA256 and AES-256-GCM. Opening needs both ML-KEM-768 and X25519 broken. Public key 1,216 bytes; encapsulation 1,120 bytes; private keys are kept as 32-byte seeds.
+
+Used everywhere a key is locked to a public key:
+
+| Where | File | HPKE info |
+|---|---|---|
+| Key envelopes (epoch keys to a device) | `KeyEnvelope.swift` | `milliMind key envelope v2` |
+| Recovery envelope | `RecoveryEnvelope.swift` | `milliMind recovery envelope v3` |
+| Backup recovery recipient (versions 2 and 3) | `JournalBackup.swift` | `milliMind backup v2` |
+| Session space key copy | `WrappedSessionSpaceKey.swift` | `milliMind.v2.session-space-backup` |
+| Capture inbox (version 2) | `CaptureSealer.swift` | `milliMind capture inbox v2` |
+
+Older formats are still read, but not written: version 1 backups and older Session space key copies (P-256 HPKE), and version 1 captures (X25519 HPKE). They are not protected against a future quantum computer.
+
+### 9.2 Hybrid signatures
+
+A hybrid signature is valid only if both the ECDSA P-256 and the ML-DSA-65 halves verify (`HybridPublicKey.isValidSignature`). Used on:
+
+- device-list entries (`DeviceListEntry`, verified by `VerifiedDeviceList`);
+- the recovery key certificate (`RecoveryKeyCertificate`);
+- compaction records (`CompactionRecord`);
+- checkpoint records (`CheckpointRecord`).
+
+**Server behaviour.** The server checks only the ECDSA half of hybrid signatures, and the sizes of the ML-DSA half and of post-quantum keys. Devices check both halves, and the security rests on their check.
+
+### 9.3 What stays classical, and why
+
+| Mechanism | Algorithm | Reason |
+|---|---|---|
+| All content encryption | AES-256-GCM with 256-bit keys | A quantum computer is not known to weaken a 256-bit symmetric key below a safe margin |
+| Key derivation, commitments, job keys, hashes | HKDF-SHA256, HMAC-SHA256, SHA-256 | As above |
+| Sync envelope signatures | ECDSA P-256 only | An ML-DSA-65 signature would add 3,309 bytes to every record. Forging one needs a quantum computer at the time of the forgery, not later, and the forged record would still need the epoch's content key. Signed checkpoints add a hybrid signature over the chains (section 8) |
+| Pairing channel first message | HPKE PSK mode with DHKEM(P-256) | The pairing secret is mixed into the key schedule, so breaking P-256 alone does not open the channel while the QR secret stays off the network |
+| Device transfer | HKDF and AES-256-GCM from the QR secret | Symmetric only |
+| TLS to the server | System TLS, version 1.3 or later | Protects metadata; content is already end-to-end encrypted |
+
+## 10. Backups, device transfer and the capture inbox
+
+### 10.1 Encrypted backups
+
+`MindCrypto/Models/JournalBackup.swift`. A backup is never protected by a separate password, only by keys the person already has.
+
+**File layout:**
+
+```
+"MMBACKUP" (8) ‖ version (1) ‖ BE32(header length) ‖ header (JSON) ‖ chunk ‖ chunk ‖ ...
+chunk = BE32(sealed length) ‖ ciphertext ‖ tag (16)
+```
+
+**Header** (JSON, sorted keys, millisecond dates), in the clear but authenticated: `backupID` (random UUID), `createdAt`, optional `accountID`, `recordCount`, and `recipients`. What the contents are is up to the caller.
+
+**Content encryption.** A random 256-bit content key. The contents are split into chunks of up to 1 MiB, each sealed with AES-256-GCM:
+
+- nonce: 12 bytes, the chunk index as `BE64` in bytes 4 to 11, and `0x80` in byte 0 on the last chunk (bytes 1 to 3 are zero);
+- associated data: version 3, `SHA-256(version byte ‖ header JSON)`; versions 1 and 2, `SHA-256(header JSON)`.
+
+Chunks therefore cannot be reordered, dropped, cut short or moved to another backup: a file cut at a chunk boundary fails, because its new last chunk was not sealed with the last-chunk flag, and trailing data after the last chunk is refused. In version 3 the version byte is also bound in, so a file cannot be relabelled as an older version to get past a reader that would refuse it. Empty contents still produce one (empty) chunk.
+
+**Recipients** (the content key, sealed once per recipient):
+
+- `recovery`: HPKE with X-Wing to the recovery public key, info `"milliMind backup v2"`, associated data the 16-byte `backupID`. In version 1 files, HPKE with `P256_SHA256_AES_GCM_256` to the P-256 recovery key, info `"milliMind backup v1"`.
+- `epoch` (optional): AES-256-GCM under the epoch's `backups` key, random nonce, associated data `backupID ‖ BE32(epoch number)`. Any device holding that epoch opens it without the words.
+
+**Versions:**
+
+| Version | Recovery recipient | Chunk associated data | Written today |
+|---|---|---|---|
+| 1 | P-256 HPKE | SHA-256 of header | No (read only) |
+| 2 | X-Wing HPKE | SHA-256 of header | No (read only) |
+| 3 | X-Wing HPKE | SHA-256 of version byte and header | Yes |
+
+Version 3 is version 2's encryption with the version bound in. It is written because the contents gained records that readers limited to version 2 would only partly restore; those readers refuse it as newer (`unsupportedBackupVersion`) instead. Writing a new backup to a P-256 recovery key is refused (`legacyRecoveryKey`). Backups are local files; MindAPI has no endpoint that uploads them.
+
+### 10.2 Direct device transfer
+
+`MindCrypto/Models/TransferCode.swift`, `TransferChannel.swift`, `TransferFrame.swift`, `Enums/TransferRole.swift`. Moves a journal from one device to another without the sync server. MindCore provides the cryptography; finding the other device on the local network and choosing what to send are done by the app.
+
+**Transfer code.** Shown as a QR code by the old device (the sender) and scanned by the new one (the receiver). It is the only thing that authenticates the link.
+
+- Payload: `"millimind-transfer:1:" ‖ id ‖ ":" ‖ base64url(secret)`.
+- `id`: 8 characters from `abcdefghijkmnpqrstuvwxyz23456789`. It names the transfer on the local network and is not secret.
+- `secret`: 32 random bytes.
+- Lifetime: 5 minutes, measured on each device from when it made or scanned the code, since the two clocks need not agree. `isExpired` reports it; enforcing it is the caller's job. The code is never stored.
+
+**Channel.** Both ends derive one key per direction with HKDF-SHA256: input key material the secret, salt `"milliMind transfer v1" ‖ id`, info `"sender to receiver"` or `"receiver to sender"`, 32 bytes. Each message is sealed with AES-256-GCM:
+
+```
+nonce = 4 zero bytes ‖ BE64(position);  associated data = id ‖ BE64(position);  wire = ciphertext ‖ tag
+```
+
+Positions start at 0 in each direction, and a message opens only at the expected next position. A message cannot be replayed, dropped, reordered or moved to another transfer, and a device that did not scan the code cannot produce one message the other end accepts.
+
+**Framing.** Over a byte stream, each sealed message is `BE32(length) ‖ message`. A length over 8 MiB is refused, so a peer cannot make the other end hold an unbounded buffer.
+
+### 10.3 Capture inbox
+
+`MindCrypto/Models/CaptureSealer.swift`, `CaptureInbox.swift`, `CaptureRecord.swift`, `CaptureInboxKey.swift`. Quick Capture writes thoughts while the app is locked. Sealing needs only the inbox public key, so a locked app can write a capture but can never read one back, not even its own.
+
+**File format:** `"MMCI" ‖ version (1) ‖ encapsulated key ‖ ciphertext ‖ tag`.
+
+- Version 2: HPKE with X-Wing, info `"milliMind capture inbox v2"`, 1,120-byte encapsulated key.
+- Version 1 (still written to, and read with, an older X25519 inbox key): HPKE with `Curve25519_SHA256_ChachaPoly`, info `"milliMind capture inbox v1"`, 32-byte encapsulated key.
+- Associated data: `"MMCI" ‖ version ‖ capture ID`. A file renamed to another capture's ID fails to open (`captureMismatch` if it opens but names another ID).
+- Plaintext: the `CaptureRecord` as JSON (sorted keys, millisecond dates), padded (section 3.3). The record's ID, timestamps, time zone, source, text and saved flag are all inside.
+
+A fresh encapsulation per seal gives every file its own key. Files are named `<capture ID>.mmcapture`, written atomically, and replaced on each autosave, so at most one sealed copy of each capture exists. The inbox folder is excluded from device backups, and on iOS uses `completeUnlessOpen` file protection, so a capture can be finished as the device locks but not opened again until the next unlock.
+
+## 11. Job leases
+
+When several of a person's devices hold the same journal, one of them should run each inference job (for example, a reflection). The server arbitrates leases on names it cannot read.
+
+### 11.1 Job keys
+
+`MindCrypto/Models/JobKey.swift`:
+
+```
+jobKey = HMAC-SHA256(key: epoch.key(for: .jobKeys), message: "milliMind.v1.job|" ‖ UTF-8(identity))
+```
+
+The identity string (the job's kind, period, inputs and prompt version, built by the caller) is compared byte for byte, so every device holding the epoch names the same job the same way and the server can match their claims. The result is 32 bytes. Without the epoch key the server cannot tell which job a key names, or what kind of job it is. Because the key depends on the epoch, a rotation changes every job key.
+
+### 11.2 What goes to the server
+
+`MindAPI/Models/MindAPIClient.swift` (`claimJob`, `completeJob`, `releaseJob`), `Models/JobClaimRequest.swift`, `Models/JobLease.swift`, `Enums/JobClaim.swift`, `Enums/Endpoint.swift`.
+
+- `POST /v1/jobs/claim` with body `{jobKey, leaseSeconds, reopenAfterToken?}`, and nothing else about the job. The answer is a lease (`leaseID`, `fencingToken`, `expiresAt`), `heldUntil` (another device holds it), or `completed` (with the completing lease's fencing token and time).
+- `POST /v1/jobs/{leaseID}/complete` and `.../release`, each with `{fencingToken}`.
+
+A fencing token comes from a per-account counter, so a lease granted later, for any job, has a larger token. Devices keep the result with the larger token. Results travel as ordinary encrypted sync records.
+
+**Server behaviour.** The server stores, per job key: the lease ID, the holding device, the fencing token, the status (`leased`, `released` or `completed`), the expiry and the last update time. It clamps leases to between 30 seconds and 15 minutes, keeps at most 5,000 job rows per account, and deletes rows untouched for 30 days. It does not receive a job descriptor, inputs, results or device capabilities.
+
+## 12. MindAPI: the network client
+
+`MindAPI` is the only module allowed to use networking APIs (`Scripts/check-boundary.sh` fails the build otherwise).
+
+### 12.1 Host allowlist
+
+`MindAPI/Models/APIConfiguration.swift`. The allowlist is a single host, `api.millimind.online`. A URL is allowed only if it uses `https`, has no port or port 443, carries no user name or password, and its lower-cased host is on the allowlist. Requests are built only from the `Endpoint` enumeration (`MindAPI/Enums/Endpoint.swift`), which lists every path the client may call, with caching disabled.
+
+### 12.2 Transport
+
+`MindAPI/Models/URLSessionTransport.swift`, `RedirectRefusal.swift`:
+
+- an ephemeral `URLSession`: no cookies, no cache, no stored credentials;
+- TLS 1.3 minimum (`tlsMinimumSupportedProtocolVersion = .TLSv13`);
+- every redirect refused, so a response cannot send the client to another host;
+- every request re-checked against the allowlist, whoever built it;
+- 20-second request timeout, 60-second resource timeout.
+
+There is no certificate pinning; the server's certificate is checked against the system's trust store.
+
+### 12.3 Sessions
+
+`MindAPI/Models/MindAPIClient.swift`, `APISession.swift`, `APICredentialStore.swift`.
+
+- **Sign in.** The client sends a Sign in with Apple identity token, the raw nonce whose SHA-256 went into the Apple request, and this install's device ID. The session is bound to that device ID.
+- **Tokens.** Each call carries the access token, renewed one minute before it expires. Its expiry is computed from the server's `Date` header and capped at 15 minutes, so a wrong device clock cannot make it renew constantly or keep an expired token. Concurrent renewals are shared, so the same refresh token is never spent twice.
+- **401.** A 401 renews once and retries. A 401 with `device_revoked` or `account_deleted` deletes the stored session and throws `sessionEnded`. A refused refresh token also ends the session.
+- **Sign-out** forgets the session on the device at once, then asks the server once to revoke the refresh-token family.
+- Tokens grant access to ciphertext only. They never make a device trusted: trust comes only from the verified device list.
+
+The app stores `APISession` through an `APICredentialStore`; the keychain item it uses is named in `KeyAccount.syncSession`.
+
+**Server behaviour.** Access tokens last 15 minutes. Refresh tokens rotate on each use and are stored only as hashes; reusing a spent one revokes its whole family, except for a retry within 60 seconds whose replacement was never used. Each Sign in with Apple nonce is accepted once. The server stores the Apple user ID only as an HMAC under a server-held key, and does not store an email address.
+
+### 12.4 Retries
+
+`MindAPI/Models/RetryPolicy.swift`. Standard policy: at most 3 attempts, a 0.5-second first delay doubling to at most 8 seconds, each wait half fixed and half random. Retried: network failures (not "offline" or cancellation), 5xx except 501, and short 429s, but only for endpoints that are safe to repeat (`Endpoint.isRetrySafe`: everything except the Apple exchange and sign-out). Every `POST` carries an `Idempotency-Key` (a random UUID) that stays the same across its retries.
+
+### 12.5 Rate limits and quotas
+
+- A 429 whose `Retry-After` is within the retry ceiling (8 seconds) is retried.
+- A 429 `rate_limited` with a longer wait throws `MindAPIError.rateLimited`. Calls in the same group (`auth`, `account`, `relay`, `jobs` or `sync`; `Endpoint.rateLimitGroup`) then fail at once, without using the network, for the server's `Retry-After`, or 60 seconds if it gave none, capped at 15 minutes. Sign-out is never held back.
+- Other 429s (such as too many open pairing requests) are passed on as server errors.
+- `402` throws `subscriptionRequired`; `507 storage_full` throws `storageFull` and is never retried.
+
+**Server behaviour.** Requests are counted in fixed 10-minute windows per device, per account and, for the authentication calls (sign-in, token refresh and sign-out) only, per client address (kept only as a truncated keyed HMAC, for one window). Each account may store at most 200,000 envelopes and 512 MiB of ciphertext.
+
+## 13. What the server can and cannot see
+
+Checked against MindCore's formats and the server's database schema. "Server" includes anyone who controls or copies its storage.
+
+| Item | Can see | Notes |
+|---|---|---|
+| Account ID | Yes | A random UUID |
+| Apple account | Partly | The identity token is verified at sign-in; the server keeps only an HMAC of the Apple user ID under a server-held key, and no email address |
+| Device IDs | Yes | In the device list, envelope headers and tokens |
+| Device public keys | Yes | All four, in the device list |
+| Device names and models | No | Sealed in `encryptedDetails` under the epoch's device-details key, padded |
+| Device-list actions and history | Yes | Which device was added, revoked or rotated, by which signer, with millisecond timestamps; epoch numbers and commitments; recovery signing public keys |
+| Number of devices and of epochs | Yes | From the device list |
+| Journal content | No | AES-256-GCM, keys never sent |
+| Record types, record IDs, schema versions, timestamps | No | Inside the ciphertext |
+| Which envelope is an entry, tombstone, checkpoint, job result or other record | No | All are ordinary envelopes; only their size bucket differs |
+| Envelope sizes | Yes, bucketed | Padded size + 28 bytes (section 3.3) |
+| Envelope header | Yes | Envelope ID, author device, per-author sequence, previous hash, epoch number, signature |
+| Counts and timing | Yes | How many envelopes each device writes, batch sizes, request times |
+| Receipt date | Yes | `receivedDay`, a UTC date set by the server |
+| IP addresses | Yes, at the edge | Seen with each request; stored only as a truncated keyed HMAC for rate limits on authentication calls, for one 10-minute window. The server's request logging is turned off |
+| Epoch keys, content keys | No | Only inside key envelopes, the recovery envelope and key history, which the server cannot open |
+| Key envelopes | Metadata only | Recipient device and epoch number |
+| Recovery envelope | Metadata only | Epoch number, and the certified X-Wing recovery public key, which stays the same for the life of the 24 words |
+| Recovery secret | No | Never sent; held on the device only during sync setup |
+| Compaction records | Yes | Signer, device-list head, retired epoch, `throughServerSeq` and chain anchors, in the clear |
+| Signed checkpoints | No | They are encrypted sync records |
+| Pairing | Metadata only | Request IDs, which device posted, message count, sizes (not padded) and timing. Not the QR secret or contents |
+| Job leases | Metadata only | Opaque 32-byte job key, holding device, lease ID, fencing token, expiry, status and timing; whether two devices claimed the same key. Not the job's kind, period, inputs or result |
+| Subscription | Yes | Entitlement state and expiry, as verified from Apple's signed transactions |
+| Encrypted backups | No | Not sent to the server by MindCore |
+| Direct transfers | No | Local network only; the server is not involved |
+| Quick Capture | No | Local files only |
+
+## 14. Known limitations and what is not built yet
+
+### Not audited
+
+The cryptographic design has **not** been independently audited (see `README.md`, Status). Treat every claim here as unverified by a third party.
+
+### Limitations of the design as built
+
+- **Metadata.** The server sees what section 13 lists, including when the app is in use, how much it writes, and day-level receipt dates.
+- **Withholding the newest records.** A hash chain cannot show that a chain was stopped short. Signed checkpoints catch this only after another device has verified more and published a checkpoint, so the server can delay the newest records until then. A server that partitions devices completely, showing each only its own envelopes, is not caught by checkpoints, which travel through the same server.
+- **Server-assigned fields are not authenticated.** `serverSeq` and `receivedDay` are outside the AEAD associated data and the signature. `CheckpointAudit.wasWithheld` relies on `serverSeq` values the server reports. A server that shows devices different numberings is forking the log; these checks may then not fire, but nothing unverified is applied.
+- **Record signatures are classical.** Sync envelope signatures are ECDSA P-256 only. Records written after a device's most recent checkpoint are covered by no post-quantum signature until the next one.
+- **Server-side checks are partial.** The server verifies only the ECDSA half of hybrid signatures. Devices verify both halves.
+- **First verification.** A device verifying a device list with no pinned head trusts the genesis entry it is given, unless the caller anchors it (the pairing `welcome` head, or the recovery key from the words).
+- **Pairing proof of possession.** The `hello` is not signed with the new device's keys; it is authenticated by the channel (section 5.4). The name and model shown for approval are what the new device claims.
+- **Forward secrecy.** The transfer channel's keys come only from the QR secret: someone who recorded the traffic and later obtained the code could decrypt it. The pairing channel's first message depends on the QR secret and the displaying device's long-term key-agreement key.
+- **Transfer code expiry** is reported by `TransferCode.isExpired`, but enforcing it is the caller's job, and the code itself carries no expiry time.
+- **Background tier.** Background-tier keys (epoch root keys, device identity keys) can be read whenever the device has been unlocked once since start-up.
+- **Rotation protects future content only.** A revoked device keeps what it already downloaded. Old envelopes stay readable to anyone with the old keys and a copy of the server's data until compacted, and the server's own backups may keep deleted ciphertext for their retention window. Compaction depends on the server actually deleting; that cannot be verified by devices.
+- **Key history.** Any device holding the current epoch can open every earlier epoch still held in key history. This is deliberate, so later devices can read old records.
+- **The 24 words are everything.** They open the recovery envelope and every backup, and the recovery signing key may sign any device-list entry. They are also briefly stored in the keychain (background tier) while sync setup uploads, then deleted.
+- **Backup headers are not encrypted.** A backup reveals its creation time, account ID (if synced), record count, epoch numbers and recovery public key. The same recovery public key links all of one person's backups. Backup contents are not padded, so file size reflects content size.
+- **Random nonces.** Envelope sealing uses random 96-bit nonces under a per-epoch key. This is safe only while the number of messages sealed under one epoch key stays far below the usual limit of 2³² per key.
+- **No certificate pinning.** MindAPI relies on the system's TLS trust store.
+- **Passcode guess limiting.** MindSecurity binds keys to an application password through the keychain. MindCore makes no claim about how many guesses the system allows.
+- **Session space needs a device passcode.** Its key is strict tier and cannot be stored without one.
+- **The app binary.** MindCore being open does not prove that a given app build contains this code.
+
+### Not yet built
+
+| Item | Status in the code |
+|---|---|
+| Separate keys for derived records, checkpoints and Session records in sync | **Not yet built.** The `derivedRecords`, `checkpoints` and `sessionRecords` domains are defined, but `EnvelopeAuthor` and `EnvelopeReader` seal and open every sync record under `journalRecords`. Nothing in MindCore uses the epoch Session key for synced records yet |
+| Large encrypted objects stored separately and split into fixed-size chunks | **Not yet built** for sync. The server caps envelope ciphertext at 1 MiB + 64 bytes. (Backups are chunked; section 10.1.) |
+| Server verification of the ML-DSA half of hybrid signatures | **Not yet built** |
+| An encrypted job descriptor on the server | **Not built, by design.** The claim carries only the job key, lease length and reopen token |
+| Recovery secret written as grouped Base32 | **Not built.** Only the 24-word form exists |
+| A separate "key-history key" sent with pairing or inside the recovery envelope | **Not built.** Key envelopes and the recovery envelope carry the epoch root and Session keys only; earlier epochs come from key history envelopes under the current epoch's key-history key |
+| Revoking old recovery envelopes on a recovery-secret rotation | **Not built in MindCore.** `rotateRecovery` replaces the recovery signing key in the list; the server keeps one recovery envelope per account and replaces it when a new one is stored |
+| An encrypted audit record of pairing attempts | **Not in MindCore.** Any such record is an ordinary sync record written by the app |
+
+## 15. Appendix: fixed labels and constants
+
+These strings are part of the formats. Changing one would make existing data unreadable or signatures invalid.
+
+| Label | Use | File |
+|---|---|---|
+| `milliMind.v1.journal-records` … `milliMind.v1.backups` | HKDF info per key domain (section 2.3) | `MindCrypto/Enums/KeyDomain.swift` |
+| `milliMind.v1.epoch-commitment` | Epoch commitment message | `KeyEpoch.swift` |
+| `milliMind.v1.envelope` | Envelope header associated data | `EnvelopeHeader.swift` |
+| `milliMind key envelope v2` | Key envelope HPKE info and associated data | `KeyEnvelope.swift` |
+| `milliMind key history v1` | Key history associated data | `KeyHistoryEnvelope.swift` |
+| `milliMind recovery envelope v3` | Recovery envelope HPKE info | `RecoveryEnvelope.swift` |
+| `milliMind recovery envelope v1` | Recovery envelope associated data | `RecoveryEnvelope.swift` |
+| `milliMind recovery key v2` | Recovery certificate signed content | `RecoveryKeyCertificate.swift` |
+| `milliMind.v1.recovery-signing` | Recovery P-256 signing key | `RecoverySecret.swift` |
+| `milliMind.v2.recovery-mldsa` | Recovery ML-DSA-65 seed | `RecoverySecret.swift` |
+| `milliMind.v2.recovery-xwing` | Recovery X-Wing seed | `RecoverySecret.swift` |
+| `milliMind.v1.recovery-key-agreement` | Legacy P-256 recovery key | `RecoverySecret.swift` |
+| `milliMind.v1.session-space` | Session space record key and associated data | `SessionSpaceKey.swift` |
+| `milliMind.v2.session-space-backup`, `milliMind.v1.session-space-backup` | Session space key copy HPKE info | `WrappedSessionSpaceKey.swift` |
+| `MMBACKUP`, `milliMind backup v2`, `milliMind backup v1` | Backup magic and HPKE info | `JournalBackup.swift` |
+| `MMCI`, `milliMind capture inbox v2`, `milliMind capture inbox v1` | Capture file magic and HPKE info | `CaptureSealer.swift` |
+| `millimind-transfer:1:` | Transfer QR prefix | `TransferCode.swift` |
+| `milliMind transfer v1`, `sender to receiver`, `receiver to sender` | Transfer HKDF salt prefix and info | `TransferChannel.swift` |
+| `MMP`, `MMPAIR:` | Pairing QR magic and text prefix | `PairingInvitation.swift` |
+| `milliMind pairing v1` | Pairing HPKE info | `PairingChannel.swift` |
+| `milliMind pairing channel v1` | Pairing HPKE export context | `PairingChannel.swift` |
+| `milliMind pairing scanner-to-displayer`, `milliMind pairing displayer-to-scanner` | Pairing direction keys | `PairingChannel.swift` |
+| `milliMind.v2.device-list-entry` | Device-list entry signed content | `DeviceListEntry.swift` |
+| `milliMind.v1.device-details` | Device details associated data | `DeviceDetails.swift` |
+| `milliMind.v2.checkpoint` | Checkpoint signed content | `CheckpointRecord.swift` |
+| `milliMind.v2.compaction` | Compaction signed content | `CompactionRecord.swift` |
+| `milliMind.v1.job\|` | Job key message prefix | `JobKey.swift` |
+| `milliMind.keys` | Keychain service | `MindSecurity/Models/KeychainQuery.swift` |
+
+| Constant | Value | File |
+|---|---|---|
+| X-Wing public key / encapsulation / seed | 1,216 / 1,120 / 32 bytes | `PostQuantumKEM.swift` |
+| ML-DSA-65 public key / signature | 1,952 / 3,309 bytes | `DevicePostQuantumSigningKey.swift` |
+| Hybrid signature | 64 + 3,309 = 3,373 bytes | `HybridPublicKey.swift` |
+| P-256 public keys | 33 bytes, compressed | `DevicePublicKeys.swift` |
+| Padding buckets | 1, 2, 4, 8, 16, 32, 64 KiB, then multiples of 64 KiB | `Padding.swift` |
+| Largest padded plaintext | 16 MiB − 4 bytes | `Padding.swift` |
+| Backup chunk | 1 MiB | `JournalBackup.swift` |
+| Pairing and transfer code lifetime | 5 minutes | `PairingInvitation.swift`, `TransferCode.swift` |
+| Largest transfer frame | 8 MiB | `TransferFrame.swift` |
+| Job key | 32 bytes | `JobKey.swift` |
+| Access-token renewal margin | 60 seconds | `MindAPIClient.swift` |
+| Retry policy | 3 attempts, 0.5 s doubling to 8 s | `RetryPolicy.swift` |
+
+## Checking this document
+
+```sh
+swift build
+swift test
+Scripts/check-boundary.sh
+```
+
+The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half), chain checks, checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.
+
+To report a vulnerability, see `SECURITY.md`.

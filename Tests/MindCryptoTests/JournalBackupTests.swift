@@ -44,7 +44,7 @@ struct JournalBackupTests {
         // Not a backup at all, or from a newer version.
         #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(Data("hello".utf8)) }
         var newer = file
-        newer[8] = 3
+        newer[8] = 4
         #expect(throws: MindCryptoError.unsupportedBackupVersion) { try JournalBackup(newer) }
     }
 
@@ -59,7 +59,7 @@ struct JournalBackupTests {
 
     @Test func newBackupsAreXWingAndRefuseTheOlderKey() throws {
         let file = try JournalBackup.seal(Data("x".utf8), recordCount: 1, recoveryPublicKey: secret.envelopePublicKey)
-        #expect(file[8] == 2)
+        #expect(file[8] == 3)
         guard case .recovery(let publicKey, let encapsulatedKey, _)? = try JournalBackup(file).header.recipients.first else {
             Issue.record("No recovery recipient")
             return
@@ -69,6 +69,25 @@ struct JournalBackupTests {
         #expect(throws: MindCryptoError.legacyRecoveryKey) {
             try JournalBackup.seal(Data(), recordCount: 0, recoveryPublicKey: secret.keyAgreementPublicKey)
         }
+    }
+
+    @Test func versionTwoBackupsStillOpenAndVersionThreeCantPassForOne() throws {
+        let contents = Data("Made before insights were in backups.".utf8)
+        let older = try JournalBackup.seal(contents, recordCount: 1, recoveryPublicKey: secret.envelopePublicKey,
+                                           epoch: epoch, accountID: nil, createdAt: .now, version: 2)
+        #expect(older[8] == 2)
+        #expect(try JournalBackup(older).version == 2)
+        #expect(try JournalBackup(older).open(with: secret) == contents)
+        #expect(try JournalBackup(older).open(with: epoch) == contents)
+
+        // A version 3 file relabelled as version 2, so an older reader would
+        // take it: the contents no longer open.
+        let newer = try JournalBackup.seal(contents, recordCount: 1, recoveryPublicKey: secret.envelopePublicKey, epoch: epoch)
+        #expect(try JournalBackup(newer).version == 3)
+        var relabelled = newer
+        relabelled[8] = 2
+        #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(relabelled).open(with: secret) }
+        #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(relabelled).open(with: epoch) }
     }
 
     @Test func anEmptyJournalStillMakesABackup() throws {
