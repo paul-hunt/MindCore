@@ -49,6 +49,6 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     case legacyRecoveryKey
     /// A large object's chunks don't open under its pointer: a chunk is
     /// missing, altered, reordered, from another object, epoch or account,
-    /// or the pointer itself is malformed (design/LARGE_OBJECTS.md).
+    /// or the pointer itself is malformed (SECURITY_DESIGN.md §7.7).
     case invalidLargeObject
 }

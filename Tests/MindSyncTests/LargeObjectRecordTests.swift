@@ -8,7 +8,7 @@ import Testing
 @testable import MindSync
 
 /// A record too large for an envelope travels as a signed pointer and
-/// chunks (design/LARGE_OBJECTS.md).
+/// chunks (SECURITY_DESIGN.md §7.7).
 struct LargeObjectRecordTests {
     let accountID = UUID()
     let phone: DeviceIdentity

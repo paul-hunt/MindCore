@@ -4,7 +4,7 @@
 import Foundation
 import MindCrypto
 
-/// Records too large for an envelope (design/LARGE_OBJECTS.md).
+/// Records too large for an envelope (SECURITY_DESIGN.md §7.7).
 ///
 /// The record is encoded as usual and sealed as a large object
 /// (`LargeObjectSealer`); the envelope then carries a small pointer record

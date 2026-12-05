@@ -6,7 +6,7 @@ import Foundation
 @testable import MindCrypto
 import Testing
 
-/// Records too large for an envelope, as fixed-size chunks (design/LARGE_OBJECTS.md).
+/// Records too large for an envelope, as fixed-size chunks (SECURITY_DESIGN.md §7.7).
 struct LargeObjectSealerTests {
     let account = UUID()
     let epoch = KeyEpoch.generate(number: 3)

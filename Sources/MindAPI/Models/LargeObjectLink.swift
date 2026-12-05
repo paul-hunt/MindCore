@@ -4,7 +4,7 @@
 import Foundation
 import MindSync
 
-/// Which large object an envelope in a push points to (design/LARGE_OBJECTS.md).
+/// Which large object an envelope in a push points to (SECURITY_DESIGN.md §7.7).
 struct LargeObjectLink: Encodable {
     let envelopeID: UUID
     let objectID: UUID

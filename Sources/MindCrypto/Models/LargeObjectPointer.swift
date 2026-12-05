@@ -4,7 +4,7 @@
 import Foundation
 
 /// What an envelope carries in place of a record too large for it
-/// (design/LARGE_OBJECTS.md): enough to fetch the record's chunks from the
+/// (SECURITY_DESIGN.md §7.7): enough to fetch the record's chunks from the
 /// sync service and open them. It travels only inside an envelope, so it is
 /// encrypted under the epoch's journal-records key and signed by its author.
 ///

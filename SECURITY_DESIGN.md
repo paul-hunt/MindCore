@@ -137,6 +137,7 @@ The labels are in `MindCrypto/Enums/KeyDomain.swift`. Each is fixed once shipped
 | `sessionRecords` | `milliMind.v1.session-records` | Session | `SessionRecordKey`: Session space records between devices (section 2.8) |
 | `keyCommitment` | `milliMind.v1.key-commitment` | root | `KeyEpoch.commitment` |
 | `backups` | `milliMind.v1.backups` | root | `JournalBackup` epoch recipient |
+| `largeObjects` | `milliMind.v1.large-objects` | root | `LargeObjectSealer`: records too large for an envelope (section 7.7) |
 
 An epoch loaded for background work holds only the root key (`KeyEpoch.init(number:rootKey:)`); asking it for `sessionRecords` is a programming error and stops the process.
 
@@ -553,6 +554,18 @@ On push the server checks that the caller is a listed device, that no rotation i
 
 **Server behaviour.** The server accepts a compaction only from the signing device, checks the ECDSA half against its listed key, checks the head, refuses a record older than the last one, and deletes the covered envelopes only if they form a prefix of each author's chain and the anchors match the last deleted positions. When no envelope under a retired epoch remains, it also deletes those epochs' key envelopes, key history and older recovery envelopes, and refuses later pushes under them. Pull responses then carry `compactedThrough` and `keysRetiredBelow`.
 
+### 7.7 Large objects
+
+`MindCrypto/Models/LargeObjectSealer.swift`, `LargeObjectPointer.swift`; `MindSync/Models/LargeObjectRecord.swift`. A record whose envelope would be larger than the server accepts is sealed as a separate object, stored by the server as fixed-size chunks, and the envelope carries only a pointer to it.
+
+- **Pointer.** A sync record of type `largeObject` holding the object ID (random, never reused), the epoch, the chunk count, the record's length, a 32-byte random seed and the record's SHA-256. It is sealed, signed and chained like any other record, so only devices that can open the envelope learn the seed, and the author's signature covers the digest.
+- **Key.** HKDF-SHA256 with the epoch's `largeObjects` key as input, the object's seed as salt, and as info `lp("milliMind.v1.large-object-key") ‖ format ‖ accountID ‖ objectID ‖ BE32(epoch)`. Every object has its own key; it goes when the epoch's keys go.
+- **Chunks.** The record is cut into 1 MiB pieces, the last padded with zeros, so every chunk is exactly `1 + 12 + 1 MiB + 16` bytes (format byte, nonce, ciphertext, tag). Each is AES-256-GCM with a random nonce and associated data `lp("milliMind.v1.large-object-chunk") ‖ format ‖ accountID ‖ objectID ‖ BE32(epoch) ‖ BE32(index) ‖ BE32(chunk count)`. A chunk can't be moved to another position, object, epoch or account, and dropping or adding chunks fails. At most 32 chunks (32 MiB).
+- **Opening.** The pointer must be well formed and name the envelope's epoch; every chunk must open; the padding must be zeros; and the record must match the digest. Any failure is `invalidLargeObject`, treated like a tampered envelope.
+- **Order.** The author uploads the chunks before pushing the envelope that points to them. A reader that can't fetch a chunk stops before that envelope and tries again later, as for any gap.
+
+**What the server sees:** the object ID, the account, the uploading device, the number of chunks (so the record's size to within 1 MiB) and when they were stored. It doesn't learn which envelope's record they hold beyond the push that names the object. The server counts chunks toward the account's storage, deletes them with their envelope (compaction, account deletion) and deletes objects never claimed by an envelope after a few days.
+
 ## 8. Signed checkpoints
 
 `MindSync/Models/CheckpointRecord.swift`, `CheckpointAudit.swift`.
@@ -798,6 +811,7 @@ Checked against MindCore's formats and the server's database schema. "Server" in
 | Recovery secret | No | Never sent; held on the device only during sync setup |
 | Compaction records | Yes | Signer, device-list head, retired epoch, `throughServerSeq` and chain anchors, in the clear |
 | Signed checkpoints | No | They are encrypted sync records |
+| Large objects | Metadata only | Object ID, uploading device, chunk count (the record's size to within 1 MiB), timing, and which push named it. Not the content or record type (section 7.7) |
 | Session space records | No | Sealed under the epoch Session key, then carried in ordinary envelopes (section 2.8) |
 | Pairing | Metadata only | Request IDs, which device posted, message count, sizes (not padded) and timing. Not the QR secret or contents |
 | Job leases | Metadata only | Opaque 32-byte job key, holding device, lease ID, fencing token, expiry, status and timing; whether two devices claimed the same key. Not the job's kind, period, inputs or result |
@@ -845,7 +859,6 @@ The cryptographic design has **not** been independently audited (see `README.md`
 | Item | Status in the code |
 |---|---|
 | Separate keys for derived records and checkpoints in sync | **Not yet built.** The `derivedRecords` and `checkpoints` domains are defined, but `EnvelopeAuthor` and `EnvelopeReader` seal and open every sync record under `journalRecords`. Session records are the exception inside the envelope: their contents are first sealed under the epoch Session key (section 2.8) |
-| Large encrypted objects stored separately and split into fixed-size chunks | **Not yet built** for sync. The server caps envelope ciphertext at 1 MiB + 64 bytes. (Backups are chunked; section 10.1.) |
 | Server verification of the ML-DSA half of hybrid signatures | **Not yet built** |
 | An encrypted job descriptor on the server | **Not built, by design.** The claim carries only the job key, lease length and reopen token |
 | Recovery secret written as grouped Base32 | **Not built.** Only the 24-word form exists |
@@ -887,6 +900,7 @@ These strings are part of the formats. Changing one would make existing data unr
 | `milliMind.v2.checkpoint` | Checkpoint signed content | `CheckpointRecord.swift` |
 | `milliMind.v2.compaction` | Compaction signed content | `CompactionRecord.swift` |
 | `milliMind.v1.job\|` | Job key message prefix | `JobKey.swift` |
+| `milliMind.v1.large-object-key`, `milliMind.v1.large-object-chunk` | Large object key info and chunk associated data | `LargeObjectSealer.swift` |
 | `milliMind.keys` | Keychain service | `MindSecurity/Models/KeychainQuery.swift` |
 
 | Constant | Value | File |
@@ -898,6 +912,7 @@ These strings are part of the formats. Changing one would make existing data unr
 | Padding buckets | 1, 2, 4, 8, 16, 32, 64 KiB, then multiples of 64 KiB | `Padding.swift` |
 | Largest padded plaintext | 16 MiB − 4 bytes | `Padding.swift` |
 | Backup chunk | 1 MiB | `JournalBackup.swift` |
+| Large object chunk / most chunks | 1 MiB plaintext (1,048,605 bytes sealed) / 32 | `LargeObjectSealer.swift` |
 | Pairing and transfer code lifetime | 5 minutes | `PairingInvitation.swift`, `TransferCode.swift` |
 | Largest transfer frame | 8 MiB | `TransferFrame.swift` |
 | Job key | 32 bytes | `JobKey.swift` |

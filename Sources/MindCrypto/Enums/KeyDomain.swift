@@ -16,7 +16,7 @@ public enum KeyDomain: String, Sendable, CaseIterable {
     /// Locks an encrypted backup's content key for the devices holding the epoch.
     case backups = "milliMind.v1.backups"
     /// Keys for records too large for an envelope, split into chunks in R2
-    /// (design/LARGE_OBJECTS.md); each object's key also takes a random seed
+    /// (SECURITY_DESIGN.md §7.7); each object's key also takes a random seed
     /// carried in its signed pointer.
     case largeObjects = "milliMind.v1.large-objects"
 }

@@ -216,7 +216,7 @@ public actor MindAPIClient {
     ///
     /// - Parameter largeObjects: for an envelope holding a large-object
     ///   pointer, the object its chunks were uploaded as, by envelope ID
-    ///   (design/LARGE_OBJECTS.md). The server ties the object to the
+    ///   (SECURITY_DESIGN.md §7.7). The server ties the object to the
     ///   envelope, so it goes when the envelope does; it refuses the push
     ///   with `409 large_object_missing` if any chunk isn't there.
     public func push(_ envelopes: [SyncEnvelope], largeObjects: [UUID: UUID] = [:]) async throws -> [AcceptedEnvelope] {

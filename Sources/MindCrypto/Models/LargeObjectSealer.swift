@@ -5,8 +5,7 @@ import CryptoKit
 import Foundation
 
 /// Seals a record too large for an envelope as fixed-size encrypted chunks
-/// (PROJECT.md §6.2, "R2 objects are split into fixed-size encrypted
-/// chunks"; design/LARGE_OBJECTS.md).
+/// (SECURITY_DESIGN.md §7.7).
 ///
 /// - **Key.** HKDF-SHA256 from the epoch's large-objects key, salted with
 ///   the object's random seed, with the account, object ID and epoch in

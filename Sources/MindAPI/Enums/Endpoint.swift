@@ -32,7 +32,7 @@ public enum Endpoint: Sendable, Hashable {
     case reportTransaction
     case recoveryEnvelope
     case storeRecoveryEnvelope
-    /// One chunk of a large object (design/LARGE_OBJECTS.md).
+    /// One chunk of a large object (SECURITY_DESIGN.md §7.7).
     case uploadLargeObjectChunk(objectID: UUID, index: Int)
     case largeObjectChunk(objectID: UUID, index: Int)
 
