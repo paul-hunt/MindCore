@@ -372,6 +372,36 @@ struct MindAPIClientTests {
         #expect(await transport.requests.count == 1)
     }
 
+    @Test func largeObjectChunksGoUpAndComeDownAndPushesNameThem() async throws {
+        let objectID = UUID()
+        let chunk = Data(repeating: 7, count: 64)
+        let transport = FakeTransport { request, _ in
+            switch (request.httpMethod, request.url!.path()) {
+            case ("GET", _): (200, #"{"chunk":"\#(chunk.base64EncodedString())"}"#, [:])
+            case (_, "/v1/sync/push"): (200, #"{"accepted":[]}"#, [:])
+            default: (201, #"{"stored":true}"#, [:])
+            }
+        }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        try await api.uploadLargeObjectChunk(chunk, objectID: objectID, index: 2, chunkCount: 3)
+        #expect(try await api.largeObjectChunk(objectID: objectID, index: 2) == chunk)
+        let envelopeID = UUID()
+        _ = try await api.push([], largeObjects: [envelopeID: objectID])
+
+        let requests = await transport.requests
+        #expect(requests[0].httpMethod == "POST" && requests[0].url?.path() == "/v1/objects/\(objectID.uuidString.lowercased())/chunks/2")
+        let upload = Self.json(requests[0])
+        #expect(upload["chunkCount"] as? Int == 3 && upload["chunk"] as? String == chunk.base64EncodedString())
+        #expect(requests[1].httpMethod == "GET" && requests[1].url?.path() == "/v1/objects/\(objectID.uuidString.lowercased())/chunks/2")
+        let links = Self.json(requests[2])["largeObjects"] as? [[String: String]]
+        #expect(links?.first?["envelopeID"]?.lowercased() == envelopeID.uuidString.lowercased())
+        #expect(links?.first?["objectID"]?.lowercased() == objectID.uuidString.lowercased())
+        // A push without one looks as it always did.
+        _ = try await api.push([])
+        #expect(Self.json(await transport.requests[3])["largeObjects"] == nil)
+        #expect(Endpoint.uploadLargeObjectChunk(objectID: objectID, index: 0).rateLimitGroup == "sync")
+    }
+
     @Test func readsStorageUsage() async throws {
         let transport = FakeTransport { _, _ in
             (200, #"{"usage":{"envelopes":150000,"bytes":402653184},"quota":{"envelopes":200000,"bytes":536870912},"reclaimable":{"envelopes":20,"bytes":4096}}"#, [:])

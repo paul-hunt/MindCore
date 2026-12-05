@@ -213,8 +213,34 @@ public actor MindAPIClient {
 
     /// Pushes one batch, all or nothing. Pushing it again returns the same
     /// `serverSeq`s.
-    public func push(_ envelopes: [SyncEnvelope]) async throws -> [AcceptedEnvelope] {
-        try await call(.push, body: ["envelopes": envelopes], key: "accepted")
+    ///
+    /// - Parameter largeObjects: for an envelope holding a large-object
+    ///   pointer, the object its chunks were uploaded as, by envelope ID
+    ///   (design/LARGE_OBJECTS.md). The server ties the object to the
+    ///   envelope, so it goes when the envelope does; it refuses the push
+    ///   with `409 large_object_missing` if any chunk isn't there.
+    public func push(_ envelopes: [SyncEnvelope], largeObjects: [UUID: UUID] = [:]) async throws -> [AcceptedEnvelope] {
+        guard !largeObjects.isEmpty else {
+            return try await call(.push, body: ["envelopes": envelopes], key: "accepted")
+        }
+        let links = largeObjects.sorted { $0.key.uuidString < $1.key.uuidString }.map { LargeObjectLink(envelopeID: $0.key, objectID: $0.value) }
+        let (data, _) = try await send(.push, body: try JSONEncoder.mindAPI.encode(PushBody(envelopes: envelopes, largeObjects: links)), authorized: true)
+        return try unwrap([AcceptedEnvelope].self, key: "accepted", from: data)
+    }
+
+    /// Uploads one sealed chunk of a large object, before the envelope
+    /// pointing to it is pushed. The first chunk reserves the whole object
+    /// against the account's storage (`.storageFull` if there's no room).
+    /// Sending the same chunk again is fine until the object is attached.
+    public func uploadLargeObjectChunk(_ chunk: Data, objectID: UUID, index: Int, chunkCount: Int) async throws {
+        let body = try JSONEncoder.mindAPI.encode(LargeObjectChunkUpload(chunkCount: chunkCount, chunk: chunk))
+        _ = try await send(.uploadLargeObjectChunk(objectID: objectID, index: index), body: body, authorized: true)
+    }
+
+    /// One sealed chunk of a large object attached to an envelope. Throws
+    /// `.server(status: 404, …)` if the server doesn't have it.
+    public func largeObjectChunk(objectID: UUID, index: Int) async throws -> Data {
+        try await call(.largeObjectChunk(objectID: objectID, index: index), key: "chunk")
     }
 
     public func pull(after cursor: UInt64, limit: Int = 200) async throws -> PullPage {

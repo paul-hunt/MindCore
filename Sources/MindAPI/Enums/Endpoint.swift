@@ -32,10 +32,13 @@ public enum Endpoint: Sendable, Hashable {
     case reportTransaction
     case recoveryEnvelope
     case storeRecoveryEnvelope
+    /// One chunk of a large object (design/LARGE_OBJECTS.md).
+    case uploadLargeObjectChunk(objectID: UUID, index: Int)
+    case largeObjectChunk(objectID: UUID, index: Int)
 
     public var method: HTTPMethod {
         switch self {
-        case .deviceList, .pairingMessages, .keyEnvelopes, .keyHistory, .pull, .heads, .compaction, .usage, .entitlements, .recoveryEnvelope:
+        case .deviceList, .pairingMessages, .keyEnvelopes, .keyHistory, .pull, .heads, .compaction, .usage, .entitlements, .recoveryEnvelope, .largeObjectChunk:
             .get
         case .closePairingRequest, .deleteAccount:
             .delete
@@ -51,7 +54,8 @@ public enum Endpoint: Sendable, Hashable {
     /// this device holds renews it), completions and releases, which the
     /// server accepts again for the same lease; pairing
     /// calls and the refresh, which carry an `Idempotency-Key` or are
-    /// covered by the server's retry window. Not the Apple exchange: its
+    /// covered by the server's retry window; large-object chunk uploads,
+    /// which the server stores again until the object is attached. Not the Apple exchange: its
     /// nonce works once. Not sign-out: it's tried once, so signing out
     /// never waits on the network.
     public var isRetrySafe: Bool {
@@ -73,7 +77,8 @@ public enum Endpoint: Sendable, Hashable {
         case .createPairingRequest, .pairingMessages, .postPairingMessage, .closePairingRequest: "relay"
         case .claimJob, .completeJob, .releaseJob: "jobs"
         case .deviceList, .appendDeviceListEntry, .keyEnvelopes, .postKeyEnvelopes, .keyHistory, .postKeyHistory, .push, .pull, .heads,
-             .compaction, .postCompaction, .usage, .entitlements, .reportTransaction, .recoveryEnvelope, .storeRecoveryEnvelope: "sync"
+             .compaction, .postCompaction, .usage, .entitlements, .reportTransaction, .recoveryEnvelope, .storeRecoveryEnvelope,
+             .uploadLargeObjectChunk, .largeObjectChunk: "sync"
         }
     }
 
@@ -100,6 +105,7 @@ public enum Endpoint: Sendable, Hashable {
         case .entitlements: "/v1/entitlements"
         case .reportTransaction: "/v1/entitlements/transactions"
         case .recoveryEnvelope, .storeRecoveryEnvelope: "/v1/backup/recovery-envelope"
+        case .uploadLargeObjectChunk(let id, let index), .largeObjectChunk(let id, let index): "/v1/objects/\(id.uuidString.lowercased())/chunks/\(index)"
         }
     }
 

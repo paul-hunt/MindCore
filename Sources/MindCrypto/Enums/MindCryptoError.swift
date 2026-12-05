@@ -47,4 +47,8 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     /// This backup key is the pre-post-quantum kind (P-256): new backups need
     /// the X-Wing one from the same 24 words.
     case legacyRecoveryKey
+    /// A large object's chunks don't open under its pointer: a chunk is
+    /// missing, altered, reordered, from another object, epoch or account,
+    /// or the pointer itself is malformed (design/LARGE_OBJECTS.md).
+    case invalidLargeObject
 }
