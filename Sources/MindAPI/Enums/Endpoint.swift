@@ -24,6 +24,7 @@ public enum Endpoint: Sendable, Hashable {
     case heads
     case compaction
     case postCompaction
+    case usage
     case claimJob
     case completeJob(id: UUID)
     case releaseJob(id: UUID)
@@ -34,7 +35,7 @@ public enum Endpoint: Sendable, Hashable {
 
     public var method: HTTPMethod {
         switch self {
-        case .deviceList, .pairingMessages, .keyEnvelopes, .keyHistory, .pull, .heads, .compaction, .entitlements, .recoveryEnvelope:
+        case .deviceList, .pairingMessages, .keyEnvelopes, .keyHistory, .pull, .heads, .compaction, .usage, .entitlements, .recoveryEnvelope:
             .get
         case .closePairingRequest, .deleteAccount:
             .delete
@@ -72,7 +73,7 @@ public enum Endpoint: Sendable, Hashable {
         case .createPairingRequest, .pairingMessages, .postPairingMessage, .closePairingRequest: "relay"
         case .claimJob, .completeJob, .releaseJob: "jobs"
         case .deviceList, .appendDeviceListEntry, .keyEnvelopes, .postKeyEnvelopes, .keyHistory, .postKeyHistory, .push, .pull, .heads,
-             .compaction, .postCompaction, .entitlements, .reportTransaction, .recoveryEnvelope, .storeRecoveryEnvelope: "sync"
+             .compaction, .postCompaction, .usage, .entitlements, .reportTransaction, .recoveryEnvelope, .storeRecoveryEnvelope: "sync"
         }
     }
 
@@ -92,6 +93,7 @@ public enum Endpoint: Sendable, Hashable {
         case .pull: "/v1/sync/pull"
         case .heads: "/v1/sync/heads"
         case .compaction, .postCompaction: "/v1/sync/compaction"
+        case .usage: "/v1/sync/usage"
         case .claimJob: "/v1/jobs/claim"
         case .completeJob(let id): "/v1/jobs/\(id.uuidString.lowercased())/complete"
         case .releaseJob(let id): "/v1/jobs/\(id.uuidString.lowercased())/release"

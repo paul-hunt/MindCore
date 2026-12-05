@@ -242,6 +242,12 @@ public actor MindAPIClient {
         }
     }
 
+    /// How much of the account's storage quota it uses, and how much a
+    /// compaction would free now (design/RATE_LIMITS.md). Counts only.
+    public func usage() async throws -> StorageUsage {
+        try await call(.usage)
+    }
+
     // MARK: - Inference jobs (§6.5, §7.4)
 
     /// Asks for the lease on a job, named by its `JobKey`. Claiming a job

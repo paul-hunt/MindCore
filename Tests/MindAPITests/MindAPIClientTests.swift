@@ -372,6 +372,20 @@ struct MindAPIClientTests {
         #expect(await transport.requests.count == 1)
     }
 
+    @Test func readsStorageUsage() async throws {
+        let transport = FakeTransport { _, _ in
+            (200, #"{"usage":{"envelopes":150000,"bytes":402653184},"quota":{"envelopes":200000,"bytes":536870912},"reclaimable":{"envelopes":20,"bytes":4096}}"#, [:])
+        }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        let usage = try await api.usage()
+        #expect(usage.usage == StorageUsage.Amount(envelopes: 150_000, bytes: 402_653_184))
+        #expect(usage.quota.bytes == 536_870_912 && usage.reclaimable.envelopes == 20)
+        #expect(usage.fractionUsed == 0.75)
+        let request = try #require(await transport.requests.first)
+        #expect(request.httpMethod == "GET" && request.url?.path() == "/v1/sync/usage")
+        #expect(Endpoint.usage.rateLimitGroup == "sync")
+    }
+
     @Test func subscriptionRequiredIsItsOwnError() async throws {
         let transport = FakeTransport { _, _ in (402, #"{"error":"subscription_required"}"#, [:]) }
         let api = client(transport, store: MemoryCredentialStore(session()))
