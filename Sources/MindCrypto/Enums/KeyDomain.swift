@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
-/// Domain-separation labels for keys derived from an epoch key (PROJECT.md §5.2).
+/// Domain-separation labels for keys derived from an epoch key (SECURITY_DESIGN.md §2.3).
 ///
 /// Each label is fixed forever once shipped. Add new cases; never rename or reuse one.
 public enum KeyDomain: String, Sendable, CaseIterable {

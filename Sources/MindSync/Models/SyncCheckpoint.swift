@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// The highest verified position in one author device's hash chain (PROJECT.md §6.3).
+/// The highest verified position in one author device's hash chain (SECURITY_DESIGN.md §7.3).
 public struct SyncCheckpoint: Sendable, Hashable, Codable {
     /// `prevEnvelopeHash` of an author's first envelope.
     public static let genesisHash = Data(count: 32)

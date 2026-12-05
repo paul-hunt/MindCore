@@ -6,7 +6,7 @@ import Foundation
 import MindCrypto
 
 /// Holds the new recovery secret and first epoch while turning on sync
-/// uploads the genesis entry and envelopes (PROJECT.md §5.3, §5.7).
+/// uploads the genesis entry and envelopes (SECURITY_DESIGN.md §2.7, §6).
 ///
 /// The upload takes seconds, but if the app is stopped part-way it must finish
 /// with the same keys: the genesis entry already on the server commits to

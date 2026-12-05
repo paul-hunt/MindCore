@@ -95,7 +95,7 @@ struct DeviceListTests {
         #expect(entries.count == 2)
     }
 
-    /// Both halves of the hybrid signature must hold (design/POST_QUANTUM.md):
+    /// Both halves of the hybrid signature must hold (SECURITY_DESIGN.md §9.2):
     /// an attacker who could break only P-256, or only ML-DSA, adds nothing.
     @Test func anEntryWithOnlyOneGoodSignatureHalfIsRefused() throws {
         let (entries, list) = try twoDevices()
@@ -171,7 +171,7 @@ struct DeviceListTests {
         }
     }
 
-    /// With no trusted device left, the recovery key can add a new one (§5.7).
+    /// With no trusted device left, the recovery key can add a new one (SECURITY_DESIGN.md §6).
     @Test func theRecoveryKeyCanSign() throws {
         let (_, list) = try twoDevices()
         let add = try DeviceListAuthor.addDevice(third.publicKeys, details: nil, epoch: epoch1, to: list, signer: .recovery(recovery))

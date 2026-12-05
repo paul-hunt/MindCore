@@ -5,10 +5,10 @@ import Foundation
 import MindCrypto
 
 /// A device list this device has verified itself, entry by entry, from the
-/// genesis entry (PROJECT.md §5.4).
+/// genesis entry (SECURITY_DESIGN.md §4.3).
 ///
 /// Every entry's signature is hybrid, ECDSA and ML-DSA-65, and both halves
-/// must verify (design/POST_QUANTUM.md): adding a device needs both broken.
+/// must verify (SECURITY_DESIGN.md §9.2): adding a device needs both broken.
 ///
 /// This is the only source of truth for which devices are trusted. Before
 /// wrapping keys to a device or accepting its records, check it here: never
@@ -20,7 +20,7 @@ public struct VerifiedDeviceList: Sendable {
     public private(set) var devices: [UUID: AuthorizedDevice] = [:]
     /// Revoked devices, by ID. A revoked ID is never trusted again.
     public private(set) var revoked: [UUID: RevokedDevice] = [:]
-    /// The current recovery signing key, both halves (§5.7).
+    /// The current recovery signing key, both halves (SECURITY_DESIGN.md §6.2).
     public private(set) var recoverySigningKey: HybridPublicKey
     /// The newest key epoch.
     public private(set) var currentEpoch: UInt32
@@ -30,7 +30,7 @@ public struct VerifiedDeviceList: Sendable {
     public private(set) var epochStartSeqs: [UInt32: UInt64] = [1: 1]
     /// A device was revoked and the keys haven't been rotated yet. Until they
     /// are, nothing but another revocation or the rotation may be appended,
-    /// and no new content should be written (§5.2).
+    /// and no new content should be written (SECURITY_DESIGN.md §4.6).
     public private(set) var needsEpochRotation = false
 
     /// Entry hashes by position (`entryHashes[seq - 1]`).
@@ -158,7 +158,7 @@ public struct VerifiedDeviceList: Sendable {
     }
 
     /// Whether an author who had seen `head` should already have been
-    /// writing under a newer epoch than `epoch` (PROJECT.md §5.2): its record
+    /// writing under a newer epoch than `epoch` (SECURITY_DESIGN.md §7.2): its record
     /// under the old epoch is then refused.
     public func isStale(_ epoch: UInt32, seenHead head: DeviceListHead) -> Bool {
         epochStartSeqs.contains { $0.key > epoch && $0.value <= head.seq }

@@ -4,7 +4,7 @@
 import Foundation
 import MindCrypto
 
-/// The two decisions in pairing (PROJECT.md §5.5 steps 4–6): the trusted
+/// The two decisions in pairing (SECURITY_DESIGN.md §5.3): the trusted
 /// device approving, and the new device checking what it was given.
 public enum Pairing {
     /// Trusted device, after the user confirmed the new device's name and

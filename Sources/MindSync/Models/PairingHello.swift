@@ -5,7 +5,7 @@ import Foundation
 import MindCrypto
 
 /// The new device introducing itself over the pairing channel. The trusted
-/// device shows its name and model and asks the user to confirm (§5.5 step 4).
+/// device shows its name and model and asks the user to confirm (SECURITY_DESIGN.md §5.3).
 public struct PairingHello: Sendable, Hashable, Codable {
     public let device: DevicePublicKeys
     public let details: DeviceDetails

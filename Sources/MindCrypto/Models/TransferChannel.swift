@@ -4,7 +4,7 @@
 import CryptoKit
 import Foundation
 
-/// The encryption for one device-to-device transfer (PROJECT.md §5.5.1).
+/// The encryption for one device-to-device transfer (SECURITY_DESIGN.md §10.2).
 ///
 /// Both ends derive a key for each direction from the code's secret with
 /// HKDF-SHA256 (the code's ID as salt), and seal every message with

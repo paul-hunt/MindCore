@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 
 /// Every earlier epoch's keys, locked under a newer epoch's key-history key
-/// (PROJECT.md §5.2, rotation step 4). Published with each rotation, so a
+/// (SECURITY_DESIGN.md §2.4, §4.6 step 4). Published with each rotation, so a
 /// device added later, which receives only the current epoch, can still read
 /// the journal's history.
 ///

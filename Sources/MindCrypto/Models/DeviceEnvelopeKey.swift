@@ -4,7 +4,7 @@
 import CryptoKit
 import Foundation
 
-/// A device's envelope key (design/POST_QUANTUM.md): receives key envelopes,
+/// A device's envelope key (SECURITY_DESIGN.md §2.1, §9.1): receives key envelopes,
 /// the epoch keys other devices wrap to it. X-Wing, so a recording of an
 /// envelope can't be opened by a future quantum computer.
 ///

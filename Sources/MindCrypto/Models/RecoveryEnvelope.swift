@@ -4,7 +4,7 @@
 import CryptoKit
 import Foundation
 
-/// The current epoch's keys locked to the recovery secret (PROJECT.md §5.7),
+/// The current epoch's keys locked to the recovery secret (SECURITY_DESIGN.md §6.3),
 /// stored on the server so a person who has lost every device can get back
 /// into their journal with the 24 words.
 ///

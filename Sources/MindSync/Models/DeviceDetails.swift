@@ -6,7 +6,7 @@ import Foundation
 import MindCrypto
 
 /// A device's name and model. In the device list these are only ever
-/// encrypted, under the epoch's device-list-details key (PROJECT.md §5.4).
+/// encrypted, under the epoch's device-list-details key (SECURITY_DESIGN.md §4.1).
 public struct DeviceDetails: Sendable, Hashable, Codable {
     /// The name the user knows it by, e.g. "Sam's iPhone".
     public let name: String

@@ -4,7 +4,7 @@
 import Foundation
 
 /// Compares other devices' signed checkpoints (`CheckpointRecord`) with this
-/// device's own verified positions (PROJECT.md §6.3). Every finding is proof
+/// device's own verified positions (SECURITY_DESIGN.md §8.2). Every finding is proof
 /// of a misbehaving server, not a guess: a checkpoint only reaches this
 /// device after everything it describes was already in the log.
 public enum CheckpointAudit {

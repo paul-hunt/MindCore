@@ -3,7 +3,7 @@
 
 import Security
 
-/// Local key-protection tiers (PROJECT.md §5.6).
+/// Local key-protection tiers (SECURITY_DESIGN.md §2.7).
 public enum KeyTier: Sendable, CaseIterable {
     /// Ordinary journal and derived-record keys, needed by background sync and inference.
     /// Available whenever the device has been unlocked once since boot.

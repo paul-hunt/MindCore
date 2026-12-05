@@ -8,7 +8,7 @@ import Security
 enum DeviceKeyAccess {
     /// Secure Enclave access control for identity keys: usable once the device
     /// has been unlocked since it started, never migrated, with no prompt, so
-    /// background sync can sign and receive key envelopes (§5.6 background tier).
+    /// background sync can sign and receive key envelopes (SECURITY_DESIGN.md §2.1).
     static func backgroundUse() throws -> SecAccessControl {
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, &error) else {

@@ -4,7 +4,7 @@
 import Foundation
 
 /// The one-time code for moving a journal straight from one device to
-/// another without sync (PROJECT.md §5.5.1): shown as a QR code on the old
+/// another without sync (SECURITY_DESIGN.md §10.2): shown as a QR code on the old
 /// device and scanned by the new one, and the only thing that authenticates
 /// the link between them. It names the transfer (so the new device finds
 /// the right one on the local network) and carries a 256-bit secret both

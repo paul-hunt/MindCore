@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 import MindCrypto
 
-/// What the pairing QR code holds (PROJECT.md §5.5 step 2): the displaying
+/// What the pairing QR code holds (SECURITY_DESIGN.md §5.1): the displaying
 /// device's ID and P-256 keys (`PairingDisplayer`) and a fresh one-time
 /// 256-bit pairing secret.
 ///
@@ -32,7 +32,7 @@ public struct PairingInvitation: Sendable, Hashable {
 
     /// A new invitation with a fresh secret.
     ///
-    /// - Parameter requestID: The pending pairing request's ID (§5.5 step 1).
+    /// - Parameter requestID: The pending pairing request's ID (SECURITY_DESIGN.md §5.3).
     public static func create(
         requestID: UUID = UUID(),
         displayerRole: PairingRole,

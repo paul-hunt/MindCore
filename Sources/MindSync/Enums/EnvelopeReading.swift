@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
-/// The result of reading an incoming envelope (PROJECT.md §6.3).
+/// The result of reading an incoming envelope (SECURITY_DESIGN.md §7.2).
 public enum EnvelopeReading: Sendable, Equatable {
     /// Verified and decrypted; `checkpoint` is the author's new position.
     case record(SyncRecord, checkpoint: SyncCheckpoint)

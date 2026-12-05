@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// One device's identity (PROJECT.md §5.2, design/POST_QUANTUM.md): its ID
+/// One device's identity (SECURITY_DESIGN.md §2.1): its ID
 /// and four keys. Created when the user turns on sync, or when a new device
 /// starts pairing, and never leaves the device.
 public struct DeviceIdentity: Sendable {

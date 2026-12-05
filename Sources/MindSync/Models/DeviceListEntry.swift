@@ -5,9 +5,9 @@ import CryptoKit
 import Foundation
 import MindCrypto
 
-/// One entry in the append-only, hash-chained, device-signed device list (PROJECT.md §5.4).
+/// One entry in the append-only, hash-chained, device-signed device list (SECURITY_DESIGN.md §4.1).
 ///
-/// Version 2 (design/POST_QUANTUM.md): devices carry ML-DSA-65 and X-Wing
+/// Version 2 (SECURITY_DESIGN.md §9): devices carry ML-DSA-65 and X-Wing
 /// keys beside their P-256 ones, the recovery key has an ML-DSA-65 half, and
 /// `signature` is hybrid (`HybridPublicKey`): ECDSA then ML-DSA, both checked.
 ///

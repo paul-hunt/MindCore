@@ -5,7 +5,7 @@ import Foundation
 import MindCrypto
 
 /// A device's signed statement of how far it has verified every author's
-/// hash chain (PROJECT.md §6.3, signed checkpoints).
+/// hash chain (SECURITY_DESIGN.md §8).
 ///
 /// It travels as an ordinary sync record (type `recordType`) in the signer's
 /// own chain, so the server can't tell it from an entry. Readers compare it
@@ -21,7 +21,7 @@ import MindCrypto
 /// can tell, from the `serverSeq` its push was given: that's how two devices
 /// notice the server keeping one's changes from the other.
 ///
-/// The hybrid signature (ECDSA and ML-DSA-65, design/POST_QUANTUM.md) covers
+/// The hybrid signature (ECDSA and ML-DSA-65, SECURITY_DESIGN.md §9.2) covers
 /// every chain position, and so, through the hash chains, every record
 /// before them: a post-quantum signature over many records at once, where
 /// each envelope's own signature is ECDSA only.

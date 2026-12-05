@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// This device's signed-in session with the sync service (PROJECT.md §5.3).
+/// This device's signed-in session with the sync service (SECURITY_DESIGN.md §12.3).
 ///
 /// The tokens grant access to ciphertext only; they never make a device
 /// trusted. Stored by an `APICredentialStore` (the app keeps it in the

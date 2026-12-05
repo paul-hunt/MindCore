@@ -5,7 +5,7 @@ import Foundation
 import Testing
 @testable import MindAPI
 
-/// Only the allowlisted host can be reached (PROJECT.md §5.9).
+/// Only the allowlisted host can be reached (SECURITY_DESIGN.md §12.1).
 struct AllowlistTests {
     @Test(arguments: [
         "http://api.millimind.online",

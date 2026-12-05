@@ -4,7 +4,7 @@
 import CryptoKit
 import Foundation
 
-/// The private key Quick Capture seals to (PROJECT.md §2.4). New ones are
+/// The private key Quick Capture seals to (SECURITY_DESIGN.md §2.6, §10.3). New ones are
 /// X-Wing (`PostQuantumKEM`); a key made before that is X25519, and is
 /// kept only until the captures sealed to it are opened.
 public enum CaptureInboxKey: Sendable {

@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// The only networking in milliMind (PROJECT.md §5.9).
+/// The only networking in milliMind (SECURITY_DESIGN.md §12.2).
 ///
 /// An ephemeral session: no cookies, cache or stored credentials. TLS 1.3,
 /// no redirects, and every request is checked against the allowlist again

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
-/// Where a device identity private key lives (PROJECT.md §5.2).
+/// Where a device identity private key lives (SECURITY_DESIGN.md §2.1).
 ///
 /// Raw values are stored with the key; never renumber one.
 public enum DeviceKeyKind: UInt8, Sendable, CaseIterable {

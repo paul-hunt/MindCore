@@ -3,7 +3,7 @@
 
 import Security
 
-/// How one keychain item is protected (PROJECT.md §5.6). Every level is
+/// How one keychain item is protected (SECURITY_DESIGN.md §2.7). Every level is
 /// `ThisDeviceOnly`: never in backups, never migrated to another device.
 public enum KeyProtection: Sendable, Equatable {
     /// Readable after the first unlock since boot, so background work can use it.

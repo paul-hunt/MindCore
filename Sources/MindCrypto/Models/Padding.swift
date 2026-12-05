@@ -4,12 +4,12 @@
 import Foundation
 
 /// Pads plaintext to fixed size buckets before encryption so the server sees
-/// only bucketed sizes (PROJECT.md §6.2).
+/// only bucketed sizes (SECURITY_DESIGN.md §3.3).
 ///
 /// Format: 4-byte big-endian plaintext length, plaintext, zero bytes up to the bucket size.
 public enum Padding {
     /// Bucket sizes in bytes; above the largest, sizes round up to multiples of it.
-    /// Provisional values; finalize after measuring real entry sizes (§14).
+    /// Provisional values, to be finalised after measuring real entry sizes.
     public static let buckets: [Int] = [1, 2, 4, 8, 16, 32, 64].map { $0 * 1024 }
 
     /// Maximum plaintext size accepted (16 MiB minus the length prefix).

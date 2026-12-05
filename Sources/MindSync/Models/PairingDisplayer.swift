@@ -10,7 +10,7 @@ import MindCrypto
 /// The post-quantum keys (3 KB together) don't fit in a QR code. They travel
 /// in the hello instead, inside the pairing channel, which needs the code's
 /// secret as well as the P-256 key, so a quantum attacker who could break
-/// P-256 still can't read or change them (design/POST_QUANTUM.md).
+/// P-256 still can't read or change them (SECURITY_DESIGN.md §9.3).
 public struct PairingDisplayer: Sendable, Hashable {
     public let deviceID: UUID
     /// Compressed P-256 ECDSA public key (33 bytes).

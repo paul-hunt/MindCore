@@ -4,7 +4,7 @@
 import Foundation
 import Security
 
-/// Builds keychain queries that follow milliMind's key-storage rules (PROJECT.md §5.6).
+/// Builds keychain queries that follow milliMind's key-storage rules (SECURITY_DESIGN.md §2.7).
 public enum KeychainQuery {
     /// Keychain service name for all milliMind key items.
     public static let service = "milliMind.keys"

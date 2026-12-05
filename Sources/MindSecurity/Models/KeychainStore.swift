@@ -5,7 +5,7 @@ import Foundation
 import LocalAuthentication
 import Security
 
-/// Stores key material in the keychain according to its tier (PROJECT.md §5.6).
+/// Stores key material in the keychain according to its tier (SECURITY_DESIGN.md §2.7).
 ///
 /// - Background tier: `AfterFirstUnlockThisDeviceOnly`, readable by background work.
 /// - Strict tier: `WhenUnlockedThisDeviceOnly` plus user-presence access control,

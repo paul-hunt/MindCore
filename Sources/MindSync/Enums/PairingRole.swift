@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
-/// Which side of a pairing a device is on (PROJECT.md §5.5). Either side may
+/// Which side of a pairing a device is on (SECURITY_DESIGN.md §5). Either side may
 /// show the QR code; whichever has a usable camera scans.
 ///
 /// Raw values are part of the QR format; never renumber one.

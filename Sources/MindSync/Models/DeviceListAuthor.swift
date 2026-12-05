@@ -4,7 +4,7 @@
 import Foundation
 import MindCrypto
 
-/// Makes signed device-list entries (PROJECT.md §5.4).
+/// Makes signed device-list entries (SECURITY_DESIGN.md §4.5).
 ///
 /// Every entry is checked against the author's own verified list before it is
 /// returned, so a device can't publish an entry other devices would reject.
@@ -44,7 +44,7 @@ public enum DeviceListAuthor {
         return (entry, try VerifiedDeviceList(genesis: entry, accountID: accountID))
     }
 
-    /// Adds a paired device (§5.5 step 5). `epoch` must be the list's current
+    /// Adds a paired device (SECURITY_DESIGN.md §5.3). `epoch` must be the list's current
     /// epoch; its key encrypts the device's name and model.
     public static func addDevice(
         _ device: DevicePublicKeys,
@@ -69,7 +69,7 @@ public enum DeviceListAuthor {
         }
     }
 
-    /// Revokes a device. Follow it straight away with `rotateEpoch` (§5.2);
+    /// Revokes a device. Follow it straight away with `rotateEpoch` (SECURITY_DESIGN.md §4.6);
     /// until then the list reports `needsEpochRotation`.
     ///
     /// - Parameter lastAcceptedDeviceSeq: The last of its envelopes to keep;
@@ -92,7 +92,7 @@ public enum DeviceListAuthor {
     }
 
     /// Publishes a new epoch's commitment. The caller then wraps the epoch to
-    /// every device in the *returned* list (§5.2 step 3).
+    /// every device in the *returned* list (SECURITY_DESIGN.md §4.6 step 3).
     public static func rotateEpoch(
         to epoch: KeyEpoch,
         in list: VerifiedDeviceList,
@@ -108,7 +108,7 @@ public enum DeviceListAuthor {
         }
     }
 
-    /// Replaces the recovery signing key (§5.7).
+    /// Replaces the recovery signing key (SECURITY_DESIGN.md §6).
     public static func rotateRecovery(
         to recoverySigningKey: HybridPublicKey,
         in list: VerifiedDeviceList,

@@ -4,8 +4,8 @@
 import CryptoKit
 import Foundation
 
-/// This device's key for Session space content at rest (PROJECT.md §9.4,
-/// §5.6): random, 256 bits, kept only in this device's strict-tier keychain
+/// This device's key for Session space content at rest (SECURITY_DESIGN.md §2.5,
+/// §2.7): random, 256 bits, kept only in this device's strict-tier keychain
 /// and read only after the person authenticates to open Session space.
 ///
 /// It is local, like the database key: it never leaves the device and is

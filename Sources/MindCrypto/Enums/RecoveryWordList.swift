@@ -5,7 +5,7 @@
 // https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt
 // SHA-256 of that file: 2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda
 
-/// The 2,048 words a recovery secret is written in (PROJECT.md §5.7).
+/// The 2,048 words a recovery secret is written in (SECURITY_DESIGN.md §6.1).
 ///
 /// Sorted, lowercase, and unique in their first four letters, so a word can
 /// be recognised from a short prefix. Fixed forever: changing it would make

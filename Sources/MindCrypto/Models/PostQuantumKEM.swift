@@ -6,7 +6,7 @@ import Foundation
 
 /// X-Wing (ML-KEM-768 with X25519, draft-connolly-cfrg-xwing-kem), the
 /// hybrid KEM milliMind uses everywhere it locks a key to a public key
-/// (design/POST_QUANTUM.md): key envelopes, the recovery envelope, backups,
+/// (SECURITY_DESIGN.md §9.1): key envelopes, the recovery envelope, backups,
 /// the Session space key copy and the Quick Capture inbox.
 ///
 /// Hybrid means opening a sealed key needs both ML-KEM and X25519 broken,

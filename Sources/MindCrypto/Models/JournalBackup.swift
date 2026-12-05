@@ -4,7 +4,7 @@
 import CryptoKit
 import Foundation
 
-/// An encrypted, restorable backup of a journal (PROJECT.md §10): never
+/// An encrypted, restorable backup of a journal (SECURITY_DESIGN.md §10.1): never
 /// protected by a separate password, only by keys the person already has.
 ///
 /// File layout:
