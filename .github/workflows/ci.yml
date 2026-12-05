@@ -7,11 +7,11 @@
 
 name: CI
 
+# Manual only for now: macOS runners on private repositories use paid
+# minutes. To run on every push, restore:
+#   push: {branches: [main], tags: ["testflight/**", "v*"]}
+#   pull_request:
 on:
-  push:
-    branches: [main]
-    tags: ["*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
