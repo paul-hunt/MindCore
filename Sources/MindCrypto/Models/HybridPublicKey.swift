@@ -9,8 +9,8 @@ import Foundation
 ///
 /// A hybrid signature is the raw ECDSA signature (64 bytes) followed by the
 /// ML-DSA-65 one (3,309 bytes). It's valid only if **both** are, so forging
-/// one needs both P-256 and ML-DSA broken. The server checks only the first
-/// 64 bytes; devices check both.
+/// one needs both P-256 and ML-DSA broken. Devices check both; so does the
+/// server, where it checks a signature at all (SECURITY_DESIGN.md §9.2).
 public struct HybridPublicKey: Sendable, Hashable, Codable {
     /// Compressed P-256 ECDSA public key (33 bytes).
     public let classical: Data

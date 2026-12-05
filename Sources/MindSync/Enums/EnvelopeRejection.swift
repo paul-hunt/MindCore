@@ -15,6 +15,11 @@ public enum EnvelopeRejection: Error, Sendable, Equatable {
     /// Written under an old epoch by an author whose device list already
     /// had a newer one (SECURITY_DESIGN.md §7.2): after a removal, nothing new uses old keys.
     case staleEpoch
-    /// The signature is good but the ciphertext or record doesn't open.
+    /// The signature is good but the ciphertext or record doesn't open
+    /// under any record key this device has for the epoch.
     case unreadable
+    /// It opened under the derived-records or checkpoints key, but holds a
+    /// kind of record this device knows belongs under another key
+    /// (`RecordDomains`).
+    case wrongKeyDomain
 }

@@ -128,10 +128,10 @@ The labels are in `MindCrypto/Enums/KeyDomain.swift`. Each is fixed once shipped
 
 | `KeyDomain` case | Info label | Input key | Used by (in MindCore) |
 |---|---|---|---|
-| `journalRecords` | `milliMind.v1.journal-records` | root | `EnvelopeAuthor`, `EnvelopeReader`: every sync record |
-| `derivedRecords` | `milliMind.v1.derived-records` | root | Not used in MindCore (reserved) |
+| `journalRecords` | `milliMind.v1.journal-records` | root | `EnvelopeAuthor`, `EnvelopeReader`: every sync record not listed below, and every record while a listed device doesn't open the other two (section 7.1) |
+| `derivedRecords` | `milliMind.v1.derived-records` | root | `EnvelopeAuthor`, `EnvelopeReader`: the record types the app names as derived (`RecordDomains`; in milliMind, a model's work: reflections, memories, questions, suggested reminders, which tasks ran on an entry, what memory making looked at) |
 | `deviceListDetails` | `milliMind.v1.device-list-details` | root | `DeviceDetails`: device names and models |
-| `checkpoints` | `milliMind.v1.checkpoints` | root | Not used in MindCore (reserved); checkpoint records travel under `journalRecords` |
+| `checkpoints` | `milliMind.v1.checkpoints` | root | `EnvelopeAuthor`, `EnvelopeReader`: signed checkpoint records (section 8) |
 | `jobKeys` | `milliMind.v1.job-keys` | root | `JobKey` |
 | `keyHistory` | `milliMind.v1.key-history` | root | `KeyHistoryEnvelope` |
 | `sessionRecords` | `milliMind.v1.session-records` | Session | `SessionRecordKey`: Session space records between devices (section 2.8) |
@@ -140,6 +140,8 @@ The labels are in `MindCrypto/Enums/KeyDomain.swift`. Each is fixed once shipped
 | `largeObjects` | `milliMind.v1.large-objects` | root | `LargeObjectSealer`: records too large for an envelope (section 7.7) |
 
 An epoch loaded for background work holds only the root key (`KeyEpoch.init(number:rootKey:)`); asking it for `sessionRecords` is a programming error and stops the process.
+
+**Record keys.** Three domains seal sync records: `journalRecords`, `derivedRecords` and `checkpoints` (`RecordDomains.sealingDomains`, `MindSync/Models/RecordDomains.swift`). Every device holds all three, as they come from the same root key, so the separation doesn't keep anything from a device; it means no key opens another domain's records, and a record type's domain is checked when it is read (section 7.2). Records were sealed only under `journalRecords` before this was built; a device moves to the other two only once every device in its list opens them (section 7.1), and readers accept every type under `journalRecords` for good.
 
 ### 2.4 Key envelopes and key history
 
@@ -241,10 +243,10 @@ The header's canonical encoding, used as AEAD associated data (`authenticatedDat
 `MindCrypto/Models/EnvelopeSealer.swift`:
 
 1. Pad the plaintext (section 3.3).
-2. AES-256-GCM under the epoch's `journalRecords` key (`MindSync/Models/EnvelopeAuthor.swift`), with a fresh random 96-bit nonce (`AES.GCM.Nonce()`) and the header encoding above as associated data. The account ID is bound in, so a ciphertext cannot be moved to another header, epoch or account.
+2. AES-256-GCM under one of the epoch's record keys, `journalRecords`, `derivedRecords` or `checkpoints` (`MindSync/Models/EnvelopeAuthor.swift`; section 7.1), with a fresh random 96-bit nonce (`AES.GCM.Nonce()`). The associated data is the header encoding above, followed for `derivedRecords` and `checkpoints` by `lp(domain label)` (for example `lp("milliMind.v1.derived-records")`); under `journalRecords` it is the header encoding alone, as every envelope had before separate record keys. The account ID is bound in, so a ciphertext cannot be moved to another header, epoch, account or domain.
 3. Output the combined form: `nonce (12) ‖ ciphertext ‖ tag (16)`.
 
-Opening verifies the tag, then removes and checks the padding. Any mismatch of ciphertext, header, account or key throws.
+Opening verifies the tag, then removes and checks the padding. Any mismatch of ciphertext, header, account, key or domain throws.
 
 ### 3.3 Padding
 
@@ -349,7 +351,7 @@ A revocation records `revokedAfterDeviceSeq`. Envelopes from the revoked device 
 
 A revoked device can no longer read anything sealed under the new epoch. It keeps whatever it downloaded before. Older envelopes remain readable to anyone who holds the old keys and a copy of the server's data, until they are compacted (section 7.6).
 
-**Server behaviour.** The server re-verifies each appended entry with the same rules as a port of `VerifiedDeviceList`, but checks only the ECDSA half of each hybrid signature, plus the size of the ML-DSA half and of the post-quantum keys. Only the device named in a genesis entry may start a list. A second, different entry at an existing position is refused. The server keeps an advisory table of listed and revoked devices, which it uses to refuse revoked devices' tokens and to refuse sync calls from devices not in the list. Clients never trust that table.
+**Server behaviour.** The server re-verifies each appended entry with the same rules as a port of `VerifiedDeviceList`, including both halves of each hybrid signature (section 9.2), and the sizes of the post-quantum keys. On each append it verifies the whole stored list again, both halves of every signature. Only the device named in a genesis entry may start a list. A second, different entry at an existing position is refused. The server keeps an advisory table of listed and revoked devices, which it uses to refuse revoked devices' tokens and to refuse sync calls from devices not in the list. Clients never trust that table.
 
 ## 5. Pairing
 
@@ -488,11 +490,15 @@ Anyone who holds the 24 words therefore holds the whole journal and control of t
 `MindSync/Models/EnvelopeAuthor.swift`, `SyncEnvelope.swift`:
 
 1. Build the header: `deviceSeq` is the previous position plus 1 (1 for the first); `prevEnvelopeHash` is the previous envelope's hash (32 zero bytes for the first).
-2. Seal the encoded `SyncRecord` under the epoch's `journalRecords` key (section 3).
+2. Seal the encoded `SyncRecord` under one of the epoch's record keys (section 3), chosen as below.
 3. Sign `signedContent = header encoding ‖ ciphertext` with the device's P-256 ECDSA key (encrypt-then-sign). The signature is raw `r ‖ s`, 64 bytes.
 4. The envelope hash is `SHA-256(signedContent)`; it becomes the next envelope's `prevEnvelopeHash`, and the author's new `SyncCheckpoint`.
 
 Because the signature covers the ciphertext and the header, holding the shared content key is not enough to forge a record from another device.
+
+**Which key.** `RecordDomains` maps record types to domains: `CheckpointRecord` to `checkpoints`; the types the app lists as derived to `derivedRecords`; the app's other types, and large-object pointers (section 7.7), to `journalRecords`. `EnvelopeAuthor.seal(…, domain:)` accepts only these three domains (`MindSyncError.invalidKeyDomain` otherwise).
+
+**Transition.** Builds from before separate record keys open only `journalRecords`; an envelope they can't open stops their sync as a security problem (section 7.2). So a device seals under `derivedRecords` and `checkpoints` only while **every device trusted now in its verified list** has said that it opens them (`RecordDomains.allOpen`). A device says so in its capabilities record, an ordinary encrypted sync record that always travels under `journalRecords` (in milliMind, `DeviceCapabilities.opensRecordDomains`, false when missing, as in records from older builds). Until every listed device has said it, including a device just added that hasn't yet synced, everything is sealed under `journalRecords`, exactly as before. Revoked devices don't count, as nothing new is written for them. The rule is checked again each time a device seals, so adding a device that hasn't said it moves new records back to `journalRecords`. Nothing already written is sealed again, except by history re-encryption (section 7.6), which seals under whichever keys the rule then allows.
 
 ### 7.2 Reading
 
@@ -502,9 +508,10 @@ Because the signature covers the ciphertext and the header, holding the shared c
 2. **Signature.** ECDSA by the author's listed signing key. Otherwise `badSignature`.
 3. **Chain.** `ChainVerifier` (section 7.3).
 4. **Epoch.** The epoch is in the list, and this device's keys for it match the list's commitment. Otherwise `unknownEpoch`.
-5. **Decrypt** and decode the `SyncRecord`. Otherwise `unreadable`.
-6. **Stale epoch.** If the author had already seen a `rotateEpoch` to a newer epoch (judged from the device-list head inside the record), a record under the older epoch is refused (`staleEpoch`). After a removal, nothing new uses old keys.
-7. **Head.** The record's device-list head must be in this device's list. A head beyond this device's list means its list is behind (`needsNewerDeviceList`); a head at a known position with a different hash is refused.
+5. **Decrypt** and decode the `SyncRecord`, trying the record keys in a fixed order, `journalRecords`, `derivedRecords`, `checkpoints`, each with its own associated data (section 3.2). The domain is not in the header, so the server can't choose it: only the right key passes AES-GCM authentication, and a wrong one fails before any plaintext is released. If none opens it, `unreadable`.
+6. **Domain.** A record opened under `derivedRecords` or `checkpoints` whose type the reader's `RecordDomains` assigns to another domain is refused (`wrongKeyDomain`): a journal entry, a capabilities record or a large-object pointer can't arrive under the derived-records key, nor a derived record under the checkpoints key. A type the reader doesn't know (from a newer app) is accepted there, to be skipped like any unknown type. Under `journalRecords` every type is accepted, since every record travelled there before.
+7. **Stale epoch.** If the author had already seen a `rotateEpoch` to a newer epoch (judged from the device-list head inside the record), a record under the older epoch is refused (`staleEpoch`). After a removal, nothing new uses old keys.
+8. **Head.** The record's device-list head must be in this device's list. A head beyond this device's list means its list is behind (`needsNewerDeviceList`); a head at a known position with a different hash is refused.
 
 Rejections (`MindSync/Enums/EnvelopeRejection.swift`) are security problems to surface, never to skip quietly.
 
@@ -535,7 +542,7 @@ What chains alone cannot detect is the server stopping before the **end** of a c
 
 ### 7.5 Server behaviour
 
-On push the server checks that the caller is a listed device, that no rotation is pending, that each envelope's author is the caller, that its epoch is not above the current one or below a retired one, the ECDSA signature against the caller's listed key, and chain continuity (refusing gaps and forks). It then assigns `serverSeq`, the account-wide order, and `receivedDay` (a UTC date). A batch is all or nothing, and pushing the same envelope again returns its original `serverSeq`. Clients verify everything again on pull.
+On push the server checks that the caller is a listed device, that no rotation is pending, that each envelope's author is the caller, that its epoch is not above the current one or below a retired one, the ECDSA signature against the caller's listed key, and chain continuity (refusing gaps and forks). It can't tell which record key sealed an envelope. It then assigns `serverSeq`, the account-wide order, and `receivedDay` (a UTC date). A batch is all or nothing, and pushing the same envelope again returns its original `serverSeq`. Clients verify everything again on pull.
 
 ### 7.6 Compaction
 
@@ -552,13 +559,13 @@ On push the server checks that the caller is a listed device, that no rotation i
 
 - The signature is hybrid. `isValid(in:)` requires: the same account; a device-list head this device's list contains; `2 ≤ retireBelowEpoch ≤` the current epoch, with that epoch already started at or before the record's head; unique anchors; and a signer who is trusted now, or was revoked only after the record's head. Both signature halves must verify.
 
-**Server behaviour.** The server accepts a compaction only from the signing device, checks the ECDSA half against its listed key, checks the head, refuses a record older than the last one, and deletes the covered envelopes only if they form a prefix of each author's chain and the anchors match the last deleted positions. When no envelope under a retired epoch remains, it also deletes those epochs' key envelopes, key history and older recovery envelopes, and refuses later pushes under them. Pull responses then carry `compactedThrough` and `keysRetiredBelow`.
+**Server behaviour.** The server accepts a compaction only from the signing device, checks both halves of the hybrid signature against the signer's keys in the stored device list, verified again, checks the head, refuses a record older than the last one, and deletes the covered envelopes only if they form a prefix of each author's chain and the anchors match the last deleted positions. When no envelope under a retired epoch remains, it also deletes those epochs' key envelopes, key history and older recovery envelopes, and refuses later pushes under them. Pull responses then carry `compactedThrough` and `keysRetiredBelow`.
 
 ### 7.7 Large objects
 
 `MindCrypto/Models/LargeObjectSealer.swift`, `LargeObjectPointer.swift`; `MindSync/Models/LargeObjectRecord.swift`. A record whose envelope would be larger than the server accepts is sealed as a separate object, stored by the server as fixed-size chunks, and the envelope carries only a pointer to it.
 
-- **Pointer.** A sync record of type `largeObject` holding the object ID (random, never reused), the epoch, the chunk count, the record's length, a 32-byte random seed and the record's SHA-256. It is sealed, signed and chained like any other record, so only devices that can open the envelope learn the seed, and the author's signature covers the digest.
+- **Pointer.** A sync record of type `largeObject`, always sealed under `journalRecords` whatever the record it points to, holding the object ID (random, never reused), the epoch, the chunk count, the record's length, a 32-byte random seed and the record's SHA-256. It is sealed, signed and chained like any other record, so only devices that can open the envelope learn the seed, and the author's signature covers the digest.
 - **Key.** HKDF-SHA256 with the epoch's `largeObjects` key as input, the object's seed as salt, and as info `lp("milliMind.v1.large-object-key") ‖ format ‖ accountID ‖ objectID ‖ BE32(epoch)`. Every object has its own key; it goes when the epoch's keys go.
 - **Chunks.** The record is cut into 1 MiB pieces, the last padded with zeros, so every chunk is exactly `1 + 12 + 1 MiB + 16` bytes (format byte, nonce, ciphertext, tag). Each is AES-256-GCM with a random nonce and associated data `lp("milliMind.v1.large-object-chunk") ‖ format ‖ accountID ‖ objectID ‖ BE32(epoch) ‖ BE32(index) ‖ BE32(chunk count)`. A chunk can't be moved to another position, object, epoch or account, and dropping or adding chunks fails. At most 32 chunks (32 MiB).
 - **Opening.** The pointer must be well formed and name the envelope's epoch; every chunk must open; the padding must be zeros; and the record must match the digest. Any failure is `invalidLargeObject`, treated like a tampered envelope.
@@ -570,7 +577,7 @@ On push the server checks that the caller is a listed device, that no rotation i
 
 `MindSync/Models/CheckpointRecord.swift`, `CheckpointAudit.swift`.
 
-A checkpoint is a device's signed statement of how far it has verified every author's chain. It travels as an ordinary sync record (`recordType` `"syncCheckpoint"`, schema version 1) in the signer's own chain, so the server cannot tell it from any other record.
+A checkpoint is a device's signed statement of how far it has verified every author's chain. It travels as an ordinary sync record (`recordType` `"syncCheckpoint"`, schema version 1) in the signer's own chain, so the server cannot tell it from any other record. It is sealed under the `checkpoints` key once every listed device opens it, and under `journalRecords` until then (section 7.1).
 
 ### 8.1 What is signed
 
@@ -628,7 +635,7 @@ A hybrid signature is valid only if both the ECDSA P-256 and the ML-DSA-65 halve
 - compaction records (`CompactionRecord`);
 - checkpoint records (`CheckpointRecord`).
 
-**Server behaviour.** The server checks only the ECDSA half of hybrid signatures, and the sizes of the ML-DSA half and of post-quantum keys. Devices check both halves, and the security rests on their check.
+**Server behaviour.** Where the server sees a hybrid signature and the signer's keys, it checks **both** halves and refuses if either fails: device-list entries (section 4) and compaction records (section 7.6). It uses the runtime's own WebCrypto ML-DSA-65 (pure ML-DSA with an empty context, as CryptoKit signs; Cloudflare's `webcrypto_modern_algorithms` compatibility flag), and refuses every signature if the runtime can't verify ML-DSA. Verification takes about 0.1 ms per signature. It checks the recovery certificate's size only, and never sees checkpoint records, which are encrypted. Devices check both halves of everything themselves, and the security rests on their check.
 
 ### 9.3 What stays classical, and why
 
@@ -800,6 +807,7 @@ Checked against MindCore's formats and the server's database schema. "Server" in
 | Journal content | No | AES-256-GCM, keys never sent |
 | Record types, record IDs, schema versions, timestamps | No | Inside the ciphertext |
 | Which envelope is an entry, tombstone, checkpoint, job result or other record | No | All are ordinary envelopes; only their size bucket differs |
+| Which record key sealed an envelope | No | Not in the header; readers find it by which key opens the envelope (section 7.2) |
 | Envelope sizes | Yes, bucketed | Padded size + 28 bytes (section 3.3) |
 | Envelope header | Yes | Envelope ID, author device, per-author sequence, previous hash, epoch number, signature |
 | Counts and timing | Yes | How many envelopes each device writes, batch sizes, request times |
@@ -832,7 +840,9 @@ The cryptographic design has **not** been independently audited (see `README.md`
 - **Withholding the newest records.** A hash chain cannot show that a chain was stopped short. Signed checkpoints catch this only after another device has verified more and published a checkpoint, so the server can delay the newest records until then. A server that partitions devices completely, showing each only its own envelopes, is not caught by checkpoints, which travel through the same server.
 - **Server-assigned fields are not authenticated.** `serverSeq` and `receivedDay` are outside the AEAD associated data and the signature. `CheckpointAudit.wasWithheld` relies on `serverSeq` values the server reports. A server that shows devices different numberings is forking the log; these checks may then not fire, but nothing unverified is applied.
 - **Record signatures are classical.** Sync envelope signatures are ECDSA P-256 only. Records written after a device's most recent checkpoint are covered by no post-quantum signature until the next one.
-- **Server-side checks are partial.** The server verifies only the ECDSA half of hybrid signatures. Devices verify both halves.
+- **Server-side checks are partial.** The server verifies both halves of hybrid signatures on device-list entries and compaction records, but only the ECDSA signature of each envelope, the recovery certificate's size, and nothing of checkpoints, which it can't see. Devices verify everything.
+- **Separate record keys and older builds.** A build from before separate record keys can't open records under `derivedRecords` or `checkpoints` and stops syncing at the first one, as for any unreadable envelope. The transition rule (section 7.1) prevents this for every device listed when records are written, but not for a device on an older build that **joins later** (it must read history already sealed under the new keys), or one **taken back** to an older build after saying it opens them. Either must be updated before it can sync. Records sealed under `journalRecords` before the switch stay there until history re-encryption.
+- **Record keys separate domains, not devices.** Every device holds all record keys, as they derive from the same epoch root key. The separation means no key opens another domain's records, not that any device is kept from them.
 - **First verification.** A device verifying a device list with no pinned head trusts the genesis entry it is given, unless the caller anchors it (the pairing `welcome` head, or the recovery key from the words).
 - **Pairing proof of possession.** The `hello` is not signed with the new device's keys; it is authenticated by the channel (section 5.4). The name and model shown for approval are what the new device claims.
 - **Forward secrecy.** The transfer channel's keys come only from the QR secret: someone who recorded the traffic and later obtained the code could decrypt it. The pairing channel's first message depends on the QR secret and the displaying device's long-term key-agreement key.
@@ -858,8 +868,6 @@ The cryptographic design has **not** been independently audited (see `README.md`
 
 | Item | Status in the code |
 |---|---|
-| Separate keys for derived records and checkpoints in sync | **Not yet built.** The `derivedRecords` and `checkpoints` domains are defined, but `EnvelopeAuthor` and `EnvelopeReader` seal and open every sync record under `journalRecords`. Session records are the exception inside the envelope: their contents are first sealed under the epoch Session key (section 2.8) |
-| Server verification of the ML-DSA half of hybrid signatures | **Not yet built** |
 | An encrypted job descriptor on the server | **Not built, by design.** The claim carries only the job key, lease length and reopen token |
 | Recovery secret written as grouped Base32 | **Not built.** Only the 24-word form exists |
 | A separate "key-history key" sent with pairing or inside the recovery envelope | **Not built.** Key envelopes and the recovery envelope carry the epoch root and Session keys only; earlier epochs come from key history envelopes under the current epoch's key-history key |
@@ -875,6 +883,7 @@ These strings are part of the formats. Changing one would make existing data unr
 | `milliMind.v1.journal-records` … `milliMind.v1.backups` | HKDF info per key domain (section 2.3) | `MindCrypto/Enums/KeyDomain.swift` |
 | `milliMind.v1.epoch-commitment` | Epoch commitment message | `KeyEpoch.swift` |
 | `milliMind.v1.envelope` | Envelope header associated data | `EnvelopeHeader.swift` |
+| `milliMind.v1.derived-records`, `milliMind.v1.checkpoints` | Also appended, length-prefixed, to the envelope associated data under those keys | `EnvelopeSealer.swift` |
 | `milliMind key envelope v2` | Key envelope HPKE info and associated data | `KeyEnvelope.swift` |
 | `milliMind key history v1` | Key history associated data | `KeyHistoryEnvelope.swift` |
 | `milliMind recovery envelope v3` | Recovery envelope HPKE info | `RecoveryEnvelope.swift` |
@@ -908,6 +917,7 @@ These strings are part of the formats. Changing one would make existing data unr
 | X-Wing public key / encapsulation / seed | 1,216 / 1,120 / 32 bytes | `PostQuantumKEM.swift` |
 | ML-DSA-65 public key / signature | 1,952 / 3,309 bytes | `DevicePostQuantumSigningKey.swift` |
 | Hybrid signature | 64 + 3,309 = 3,373 bytes | `HybridPublicKey.swift` |
+| Record keys, in the order a reader tries them | `journalRecords`, `derivedRecords`, `checkpoints` | `RecordDomains.swift` |
 | P-256 public keys | 33 bytes, compressed | `DevicePublicKeys.swift` |
 | Padding buckets | 1, 2, 4, 8, 16, 32, 64 KiB, then multiples of 64 KiB | `Padding.swift` |
 | Largest padded plaintext | 16 MiB − 4 bytes | `Padding.swift` |
@@ -927,6 +937,6 @@ swift test
 Scripts/check-boundary.sh
 ```
 
-The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half), chain checks, checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.
+The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half), chain checks, record keys (each domain's round trip, no key opening another's records, records under the wrong key refused, the transition), checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.
 
 To report a vulnerability, see `SECURITY.md`.

@@ -7,4 +7,7 @@ public enum MindSyncError: Error, Sendable, Equatable {
     case invalidDeviceDetails
     /// Something was sealed under an epoch this device doesn't have.
     case missingEpoch(UInt32)
+    /// A sync record can be sealed only under one of
+    /// `RecordDomains.sealingDomains`.
+    case invalidKeyDomain
 }
