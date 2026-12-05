@@ -12,7 +12,8 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     /// A sealed capture opened, but it belongs to a different capture ID
     /// (e.g. a file was renamed or swapped).
     case captureMismatch
-    /// Bytes that should be a P-256 public key are not one.
+    /// Bytes that should be a public key (P-256, X-Wing or ML-DSA-65, as the
+    /// place requires) are not one.
     case invalidPublicKey
     /// A stored private key is truncated, of an unknown kind, or unreadable.
     case invalidStoredKey
@@ -43,4 +44,7 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     /// A transfer message didn't open: the other device doesn't hold the
     /// code, or a message was altered, replayed or reordered.
     case transferRejected
+    /// This backup key is the pre-post-quantum kind (P-256): new backups need
+    /// the X-Wing one from the same 24 words.
+    case legacyRecoveryKey
 }

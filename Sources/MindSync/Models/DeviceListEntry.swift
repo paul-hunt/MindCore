@@ -7,6 +7,10 @@ import MindCrypto
 
 /// One entry in the append-only, hash-chained, device-signed device list (PROJECT.md §5.4).
 ///
+/// Version 2 (design/POST_QUANTUM.md): devices carry ML-DSA-65 and X-Wing
+/// keys beside their P-256 ones, the recovery key has an ML-DSA-65 half, and
+/// `signature` is hybrid (`HybridPublicKey`): ECDSA then ML-DSA, both checked.
+///
 /// Which optional fields are present depends on `action`. Device names, models
 /// and capabilities are only ever in `encryptedDetails`.
 public struct DeviceListEntry: Sendable, Hashable, Codable {
@@ -16,8 +20,14 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
     public let subjectDeviceID: UUID?
     public let subjectSigningPublicKey: Data?
     public let subjectKeyAgreementPublicKey: Data?
-    /// For `genesis` and `rotateRecovery`.
+    /// Raw ML-DSA-65 public key, with the subject's other keys.
+    public let subjectPostQuantumSigningPublicKey: Data?
+    /// Raw X-Wing public key, with the subject's other keys.
+    public let subjectEnvelopePublicKey: Data?
+    /// For `genesis` and `rotateRecovery`: the recovery signing key's P-256 half.
     public let recoverySigningPublicKey: Data?
+    /// For `genesis` and `rotateRecovery`: its ML-DSA-65 half.
+    public let recoveryPostQuantumSigningPublicKey: Data?
     /// For `genesis` (always 1) and `rotateEpoch`.
     public let epochNumber: UInt32?
     /// For `genesis` and `rotateEpoch`: `KeyEpoch.commitment` of the epoch.
@@ -37,7 +47,10 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
         subjectDeviceID: UUID? = nil,
         subjectSigningPublicKey: Data? = nil,
         subjectKeyAgreementPublicKey: Data? = nil,
+        subjectPostQuantumSigningPublicKey: Data? = nil,
+        subjectEnvelopePublicKey: Data? = nil,
         recoverySigningPublicKey: Data? = nil,
+        recoveryPostQuantumSigningPublicKey: Data? = nil,
         epochNumber: UInt32? = nil,
         epochCommitment: Data? = nil,
         revokedAfterDeviceSeq: UInt64? = nil,
@@ -52,7 +65,10 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
         self.subjectDeviceID = subjectDeviceID
         self.subjectSigningPublicKey = subjectSigningPublicKey
         self.subjectKeyAgreementPublicKey = subjectKeyAgreementPublicKey
+        self.subjectPostQuantumSigningPublicKey = subjectPostQuantumSigningPublicKey
+        self.subjectEnvelopePublicKey = subjectEnvelopePublicKey
         self.recoverySigningPublicKey = recoverySigningPublicKey
+        self.recoveryPostQuantumSigningPublicKey = recoveryPostQuantumSigningPublicKey
         self.epochNumber = epochNumber
         self.epochCommitment = epochCommitment
         self.revokedAfterDeviceSeq = revokedAfterDeviceSeq
@@ -70,7 +86,7 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
     /// can't be replayed into another account's list.
     public func signedContent(accountID: UUID) -> Data {
         var data = Data()
-        data.appendLengthPrefixed(Data("milliMind.v1.device-list-entry".utf8))
+        data.appendLengthPrefixed(Data("milliMind.v2.device-list-entry".utf8))
         data.append(accountID.rawBytes)
         data.appendBigEndian(seq)
         data.appendLengthPrefixed(prevEntryHash)
@@ -78,7 +94,10 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
         data.appendOptional(subjectDeviceID) { $0.append($1.rawBytes) }
         data.appendOptional(subjectSigningPublicKey) { $0.appendLengthPrefixed($1) }
         data.appendOptional(subjectKeyAgreementPublicKey) { $0.appendLengthPrefixed($1) }
+        data.appendOptional(subjectPostQuantumSigningPublicKey) { $0.appendLengthPrefixed($1) }
+        data.appendOptional(subjectEnvelopePublicKey) { $0.appendLengthPrefixed($1) }
         data.appendOptional(recoverySigningPublicKey) { $0.appendLengthPrefixed($1) }
+        data.appendOptional(recoveryPostQuantumSigningPublicKey) { $0.appendLengthPrefixed($1) }
         data.appendOptional(epochNumber) { $0.appendBigEndian($1) }
         data.appendOptional(epochCommitment) { $0.appendLengthPrefixed($1) }
         data.appendOptional(revokedAfterDeviceSeq) { $0.appendBigEndian($1) }
@@ -97,8 +116,28 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
 
     /// The subject's public keys, when the entry carries a complete set.
     public var subjectKeys: DevicePublicKeys? {
-        guard let subjectDeviceID, let subjectSigningPublicKey, let subjectKeyAgreementPublicKey else { return nil }
-        return DevicePublicKeys(deviceID: subjectDeviceID, signingKey: subjectSigningPublicKey, keyAgreementKey: subjectKeyAgreementPublicKey)
+        guard let subjectDeviceID, let subjectSigningPublicKey, let subjectKeyAgreementPublicKey,
+              let subjectPostQuantumSigningPublicKey, let subjectEnvelopePublicKey
+        else { return nil }
+        return DevicePublicKeys(deviceID: subjectDeviceID, signingKey: subjectSigningPublicKey, keyAgreementKey: subjectKeyAgreementPublicKey,
+                                postQuantumSigningKey: subjectPostQuantumSigningPublicKey, envelopeKey: subjectEnvelopePublicKey)
+    }
+
+    /// The recovery signing key, when the entry carries both halves.
+    public var recoverySigningKey: HybridPublicKey? {
+        guard let recoverySigningPublicKey, let recoveryPostQuantumSigningPublicKey else { return nil }
+        return HybridPublicKey(classical: recoverySigningPublicKey, postQuantum: recoveryPostQuantumSigningPublicKey)
+    }
+
+    /// Whether any subject key is present.
+    var hasSubjectKeys: Bool {
+        subjectSigningPublicKey != nil || subjectKeyAgreementPublicKey != nil
+            || subjectPostQuantumSigningPublicKey != nil || subjectEnvelopePublicKey != nil
+    }
+
+    /// Whether any recovery key is present.
+    var hasRecoveryKey: Bool {
+        recoverySigningPublicKey != nil || recoveryPostQuantumSigningPublicKey != nil
     }
 
     /// The same entry with a signature.
@@ -107,7 +146,10 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
             seq: seq, prevEntryHash: prevEntryHash, action: action,
             subjectDeviceID: subjectDeviceID, subjectSigningPublicKey: subjectSigningPublicKey,
             subjectKeyAgreementPublicKey: subjectKeyAgreementPublicKey,
+            subjectPostQuantumSigningPublicKey: subjectPostQuantumSigningPublicKey,
+            subjectEnvelopePublicKey: subjectEnvelopePublicKey,
             recoverySigningPublicKey: recoverySigningPublicKey,
+            recoveryPostQuantumSigningPublicKey: recoveryPostQuantumSigningPublicKey,
             epochNumber: epochNumber, epochCommitment: epochCommitment,
             revokedAfterDeviceSeq: revokedAfterDeviceSeq, signerDeviceID: signerDeviceID,
             timestamp: timestamp, encryptedDetails: encryptedDetails, signature: signature

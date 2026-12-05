@@ -4,11 +4,11 @@
 import CryptoKit
 import Foundation
 
-/// An epoch's root and Session keys wrapped to one device's key-agreement key
+/// An epoch's root and Session keys wrapped to one device's envelope key
 /// (PROJECT.md §5.2, §5.5 step 5).
 ///
-/// HPKE base mode (RFC 9180) with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and
-/// AES-256-GCM. The account, recipient device and epoch number are bound in
+/// Version 2: HPKE with X-Wing (`PostQuantumKEM`), so a recording of it
+/// can't be opened by a future quantum computer (design/POST_QUANTUM.md). The account, recipient device and epoch number are bound in
 /// as associated data, so an envelope can't be passed off as another's.
 ///
 /// An envelope says nothing about who made it. The recipient trusts the keys
@@ -21,23 +21,19 @@ public struct KeyEnvelope: Sendable, Hashable, Codable {
     public let encapsulatedKey: Data
     public let ciphertext: Data
 
-    static let ciphersuite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
-    static let info = Data("milliMind key envelope v1".utf8)
+    static let info = Data("milliMind key envelope v2".utf8)
     static let keySize = 32
 
     /// Wraps `epoch` to `recipient`.
     public static func seal(_ epoch: KeyEpoch, accountID: UUID, to recipient: DevicePublicKeys) throws -> KeyEnvelope {
-        guard let publicKey = try? P256.KeyAgreement.PublicKey(compressedRepresentation: recipient.keyAgreementKey) else {
-            throw MindCryptoError.invalidPublicKey
-        }
-        var sender = try HPKE.Sender(recipientKey: publicKey, ciphersuite: ciphersuite, info: info)
         guard let sessionKey = epoch.sessionKey else { throw MindCryptoError.sessionKeyUnavailable }
         var plaintext = Data()
         plaintext.appendBigEndian(epoch.number)
         epoch.rootKey.withUnsafeBytes { plaintext.append(contentsOf: $0) }
         sessionKey.withUnsafeBytes { plaintext.append(contentsOf: $0) }
-        let ciphertext = try sender.seal(plaintext, authenticating: associatedData(accountID: accountID, recipientDeviceID: recipient.deviceID, epochNumber: epoch.number))
-        return KeyEnvelope(accountID: accountID, recipientDeviceID: recipient.deviceID, epochNumber: epoch.number, encapsulatedKey: sender.encapsulatedKey, ciphertext: ciphertext)
+        let sealed = try PostQuantumKEM.seal(plaintext, to: recipient.envelopeKey, info: info,
+                                             authenticating: associatedData(accountID: accountID, recipientDeviceID: recipient.deviceID, epochNumber: epoch.number))
+        return KeyEnvelope(accountID: accountID, recipientDeviceID: recipient.deviceID, epochNumber: epoch.number, encapsulatedKey: sealed.encapsulatedKey, ciphertext: sealed.ciphertext)
     }
 
     /// Unwraps the epoch with this device's identity.
@@ -45,8 +41,8 @@ public struct KeyEnvelope: Sendable, Hashable, Codable {
         guard identity.deviceID == recipientDeviceID else { throw MindCryptoError.invalidKeyEnvelope }
         let plaintext: Data
         do {
-            var recipient = try identity.keyAgreementKey.recipient(ciphersuite: Self.ciphersuite, info: Self.info, encapsulatedKey: encapsulatedKey)
-            plaintext = try recipient.open(ciphertext, authenticating: Self.associatedData(accountID: accountID, recipientDeviceID: recipientDeviceID, epochNumber: epochNumber))
+            plaintext = try PostQuantumKEM.open(ciphertext, encapsulatedKey: encapsulatedKey, with: identity.envelopeKey.privateKey, info: Self.info,
+                                                authenticating: Self.associatedData(accountID: accountID, recipientDeviceID: recipientDeviceID, epochNumber: epochNumber))
         } catch {
             throw MindCryptoError.invalidKeyEnvelope
         }

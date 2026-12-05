@@ -81,10 +81,35 @@ struct RecoverySecretTests {
     /// envelope and genesis entry already made stops matching its secret.
     @Test func derivedKeysNeverChange() {
         let secret = Self.secret(repeating: 0x7f)
-        let kek = secret.keyEncryptionKey.withUnsafeBytes { Data($0) }
-        #expect(kek.hexString == "aee7d75e2f1817264df8729ac3e7deb873cc3c8ade43b1bf1ead832488d1f5cf")
         #expect(secret.signingPublicKey.hexString == "03a7e11c9fecb7f83ef8a8e8d875a16bcb592dec295ea9444af6eef2375990e77a")
         #expect(secret.signingPublicKey.count == 33)
+        #expect(secret.envelopePublicKey.count == PostQuantumKEM.publicKeySize)
+        #expect(secret.hybridSigningPublicKey.postQuantum.count == DevicePostQuantumSigningKey.publicKeySize)
+        #expect(Data(SHA256.hash(data: secret.envelopePublicKey)).hexString == "2c934853baa51d010e491d0524382835bbabe2cd46b23927f73e81d6dedd70d8")
+        #expect(Data(SHA256.hash(data: secret.hybridSigningPublicKey.postQuantum)).hexString == "9a8df390e90fd59f42f0940c90addd0061fcbe1cce9e90b9c8f94cd1ba62a733")
+    }
+
+    @Test func theHybridSigningKeyNeedsBothHalves() throws {
+        let secret = RecoverySecret.generate()
+        let message = Data("addDevice".utf8)
+        let signature = try secret.hybridSigningKey.signature(for: message)
+        #expect(signature.count == HybridPublicKey.signatureSize)
+        let publicKey = try RecoverySecret(words: secret.words).hybridSigningPublicKey
+        #expect(publicKey == secret.hybridSigningPublicKey)
+        #expect(publicKey.isWellFormed)
+        #expect(publicKey.isValidSignature(signature, for: message))
+        #expect(!publicKey.isValidSignature(signature, for: Data("removeDevice".utf8)))
+        // Either half damaged, missing or swapped for another key's.
+        var classical = signature
+        classical[classical.startIndex + 10] ^= 1
+        #expect(!publicKey.isValidSignature(classical, for: message))
+        var postQuantum = signature
+        postQuantum[postQuantum.endIndex - 10] ^= 1
+        #expect(!publicKey.isValidSignature(postQuantum, for: message))
+        #expect(!publicKey.isValidSignature(signature.prefix(64), for: message))
+        let other = try RecoverySecret.generate().hybridSigningKey.signature(for: message)
+        #expect(!publicKey.isValidSignature(signature.prefix(64) + other.dropFirst(64), for: message))
+        #expect(!publicKey.isValidSignature(other.prefix(64) + signature.dropFirst(64), for: message))
     }
 
     @Test func theSigningKeySignsLikeADeviceKey() throws {
@@ -105,12 +130,13 @@ struct RecoveryEnvelopeTests {
         let secret = RecoverySecret.generate()
         // Made once, by the device holding the secret.
         let certificate = try RecoveryKeyCertificate.make(for: secret, accountID: accountID)
-        #expect(certificate.isValid(recoverySigningPublicKey: secret.signingPublicKey, accountID: accountID))
+        #expect(certificate.isValid(recoverySigningKey: secret.hybridSigningPublicKey, accountID: accountID))
 
         // Later, another device rotates without knowing the words.
         let epoch = KeyEpoch.generate(number: 2)
         let envelope = try RecoveryEnvelope.seal(epoch, to: certificate)
         #expect(envelope.epochNumber == 2 && envelope.certificate == certificate)
+        #expect(envelope.encapsulatedKey.count == PostQuantumKEM.encapsulatedKeySize)
 
         // A person types their words on a new device.
         let opened = try envelope.open(with: try RecoverySecret(words: secret.words))
@@ -122,37 +148,36 @@ struct RecoveryEnvelopeTests {
     @Test func aSubstitutedRecoveryKeyIsCaught() throws {
         let secret = RecoverySecret.generate()
         let impostor = RecoverySecret.generate()
+        let signer = secret.hybridSigningPublicKey
         // The server swaps in a key it controls, "signed" by its own key.
         let forged = try RecoveryKeyCertificate.make(for: impostor, accountID: accountID)
-        #expect(!forged.isValid(recoverySigningPublicKey: secret.signingPublicKey, accountID: accountID))
+        #expect(!forged.isValid(recoverySigningKey: signer, accountID: accountID))
         // The right key, moved to another account.
         let real = try RecoveryKeyCertificate.make(for: secret, accountID: accountID)
-        #expect(!real.isValid(recoverySigningPublicKey: secret.signingPublicKey, accountID: UUID()))
+        #expect(!real.isValid(recoverySigningKey: signer, accountID: UUID()))
         // The right signature over a different key.
-        let swapped = RecoveryKeyCertificate(accountID: accountID, keyAgreementPublicKey: impostor.keyAgreementPublicKey, signature: real.signature)
-        #expect(!swapped.isValid(recoverySigningPublicKey: secret.signingPublicKey, accountID: accountID))
-    }
-
-    @Test func versionOneEnvelopesFromTheFirstBuildsStillOpen() throws {
-        let secret = RecoverySecret.generate()
-        let epoch = KeyEpoch.generate(number: 1)
-        let envelope = try RecoveryEnvelope.sealVersion1(epoch, accountID: accountID, with: secret)
-        #expect(envelope.encapsulatedKey == nil && envelope.certificate == nil)
-        #expect(try envelope.open(with: try RecoverySecret(words: secret.words)).commitment == epoch.commitment)
+        let swapped = RecoveryKeyCertificate(accountID: accountID, envelopePublicKey: impostor.envelopePublicKey, signature: real.signature)
+        #expect(!swapped.isValid(recoverySigningKey: signer, accountID: accountID))
+        // Only the ECDSA half right: as if P-256 alone were broken.
+        let halfForged = RecoveryKeyCertificate(accountID: accountID, envelopePublicKey: impostor.envelopePublicKey,
+                                                signature: try secret.signingKey.signature(for: RecoveryKeyCertificate.signedContent(accountID: accountID, publicKey: impostor.envelopePublicKey))
+                                                    + forged.signature.dropFirst(HybridPublicKey.classicalSignatureSize))
+        #expect(!halfForged.isValid(recoverySigningKey: signer, accountID: accountID))
     }
 
     @Test func nothingElseOpensIt() throws {
         let secret = RecoverySecret.generate()
-        let envelope = try RecoveryEnvelope.seal(.generate(number: 2), to: .make(for: secret, accountID: accountID))
+        let certificate = try RecoveryKeyCertificate.make(for: secret, accountID: accountID)
+        let envelope = try RecoveryEnvelope.seal(.generate(number: 2), to: certificate)
         // Relabelled to another account or epoch by the server.
-        let moved = RecoveryEnvelope(accountID: UUID(), epochNumber: 2, sealedBox: envelope.sealedBox, encapsulatedKey: envelope.encapsulatedKey)
+        let moved = RecoveryEnvelope(accountID: UUID(), epochNumber: 2, sealedBox: envelope.sealedBox, encapsulatedKey: envelope.encapsulatedKey, certificate: certificate)
         #expect(throws: MindCryptoError.invalidRecoveryEnvelope) { try moved.open(with: secret) }
-        let renumbered = RecoveryEnvelope(accountID: accountID, epochNumber: 3, sealedBox: envelope.sealedBox, encapsulatedKey: envelope.encapsulatedKey)
+        let renumbered = RecoveryEnvelope(accountID: accountID, epochNumber: 3, sealedBox: envelope.sealedBox, encapsulatedKey: envelope.encapsulatedKey, certificate: certificate)
         #expect(throws: MindCryptoError.invalidRecoveryEnvelope) { try renumbered.open(with: secret) }
         var tampered = envelope.sealedBox
         tampered[tampered.count - 1] ^= 1
         #expect(throws: MindCryptoError.invalidRecoveryEnvelope) {
-            try RecoveryEnvelope(accountID: accountID, epochNumber: 2, sealedBox: tampered, encapsulatedKey: envelope.encapsulatedKey).open(with: secret)
+            try RecoveryEnvelope(accountID: accountID, epochNumber: 2, sealedBox: tampered, encapsulatedKey: envelope.encapsulatedKey, certificate: certificate).open(with: secret)
         }
     }
 

@@ -25,10 +25,12 @@ public struct CompactionRecord: Sendable, Hashable, Codable {
     public let throughServerSeq: UInt64
     /// Ordered by author ID.
     public let anchors: [SyncCheckpoint]
-    /// Raw 64-byte ECDSA signature by the signer's device signing key.
+    /// Hybrid signature (ECDSA then ML-DSA-65, `HybridPublicKey`) by the
+    /// signer's device keys: deleting history is as guarded as the device
+    /// list (design/POST_QUANTUM.md).
     public let signature: Data
 
-    static let label = Data("milliMind.v1.compaction".utf8)
+    static let label = Data("milliMind.v2.compaction".utf8)
 
     public init(accountID: UUID, signerDeviceID: UUID, deviceListHead: DeviceListHead, retireBelowEpoch: UInt32, throughServerSeq: UInt64, anchors: [SyncCheckpoint], signature: Data) {
         self.accountID = accountID
@@ -53,7 +55,7 @@ public struct CompactionRecord: Sendable, Hashable, Codable {
             accountID: list.accountID, signerDeviceID: identity.deviceID, deviceListHead: list.head,
             retireBelowEpoch: retireBelowEpoch, throughServerSeq: throughServerSeq, anchors: sorted, signature: Data()
         )
-        let signature = try identity.signingKey.signature(for: unsigned.signedContent)
+        let signature = try identity.hybridSigningKey.signature(for: unsigned.signedContent)
         return CompactionRecord(
             accountID: unsigned.accountID, signerDeviceID: unsigned.signerDeviceID, deviceListHead: unsigned.deviceListHead,
             retireBelowEpoch: retireBelowEpoch, throughServerSeq: throughServerSeq, anchors: sorted, signature: signature
@@ -68,21 +70,21 @@ public struct CompactionRecord: Sendable, Hashable, Codable {
               let start = list.epochStartSeqs[retireBelowEpoch], start <= deviceListHead.seq,
               Set(anchors.map(\.authorDeviceID)).count == anchors.count
         else { return false }
-        let signingKey: Data
+        let signingKey: HybridPublicKey
         if let keys = list.authorizedKeys(for: signerDeviceID) {
-            signingKey = keys.signingKey
+            signingKey = keys.hybridSigningKey
         } else if let revoked = list.revoked[signerDeviceID], revoked.revokedAtSeq > deviceListHead.seq {
-            signingKey = revoked.keys.signingKey
+            signingKey = revoked.keys.hybridSigningKey
         } else {
             return false
         }
-        return SignatureVerifier.isValid(signature, for: signedContent, publicKey: signingKey)
+        return signingKey.isValidSignature(signature, for: signedContent)
     }
 
     /// The bytes the signer signs. The server checks them too.
     public var signedContent: Data {
         var data = Self.label
-        data.append(1)
+        data.append(2)
         data.append(accountID.rawBytes)
         data.append(signerDeviceID.rawBytes)
         data.appendBigEndian(deviceListHead.seq)

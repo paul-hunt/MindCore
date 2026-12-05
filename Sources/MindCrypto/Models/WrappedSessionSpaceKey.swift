@@ -11,30 +11,36 @@ import Foundation
 /// It's made while Session space is open, the only time the key is read,
 /// and kept beside the sealed sessions. A backup made later, with Session
 /// space locked, takes both as they are: the sessions stay sealed, and the
-/// key stays sealed to the recovery public key with HPKE (DHKEM(P-256,
-/// HKDF-SHA256), HKDF-SHA256, AES-256-GCM), as backups themselves are.
+/// key stays sealed to the X-Wing recovery public key (`PostQuantumKEM`), as
+/// backups themselves are. Copies sealed to the older P-256 recovery key
+/// still open; the app replaces them the next time Session space opens.
 ///
 /// Restoring opens it with the words, opens each session, and seals them
 /// again under the new device's own key. This copy is never stored as the
 /// new device's key.
 public struct WrappedSessionSpaceKey: Sendable, Hashable, Codable {
-    /// The recovery public key (compressed P-256) it's sealed to.
+    /// The recovery public key it's sealed to: X-Wing (1,216 bytes), or
+    /// compressed P-256 (33) in an older copy.
     public let recoveryPublicKey: Data
     public let encapsulatedKey: Data
     public let sealedKey: Data
 
-    static let hpkeInfo = Data("milliMind.v1.session-space-backup".utf8)
+    static let hpkeInfo = Data("milliMind.v2.session-space-backup".utf8)
+    static let legacyHPKEInfo = Data("milliMind.v1.session-space-backup".utf8)
 
-    /// Seals `key` to `recoveryPublicKey`.
+    /// Seals `key` to the X-Wing `recoveryPublicKey`. Throws
+    /// `legacyRecoveryKey` for a P-256 one.
     public init(_ key: SessionSpaceKey, recoveryPublicKey: Data) throws {
-        guard let recipient = try? P256.KeyAgreement.PublicKey(compressedRepresentation: recoveryPublicKey) else {
-            throw MindCryptoError.invalidPublicKey
-        }
-        var sender = try HPKE.Sender(recipientKey: recipient, ciphersuite: JournalBackup.ciphersuite, info: Self.hpkeInfo)
+        guard !DevicePublicKeys.isWellFormedKey(recoveryPublicKey) else { throw MindCryptoError.legacyRecoveryKey }
+        let sealed = try PostQuantumKEM.seal(key.material, to: recoveryPublicKey, info: Self.hpkeInfo, authenticating: recoveryPublicKey)
         self.recoveryPublicKey = recoveryPublicKey
-        sealedKey = try sender.seal(key.material, authenticating: recoveryPublicKey)
-        encapsulatedKey = sender.encapsulatedKey
+        sealedKey = sealed.ciphertext
+        encapsulatedKey = sealed.encapsulatedKey
     }
+
+    /// Whether it's sealed to the older P-256 recovery key, and should be
+    /// made again.
+    public var isLegacy: Bool { DevicePublicKeys.isWellFormedKey(recoveryPublicKey) }
 
     init(recoveryPublicKey: Data, encapsulatedKey: Data, sealedKey: Data) {
         self.recoveryPublicKey = recoveryPublicKey
@@ -45,10 +51,15 @@ public struct WrappedSessionSpaceKey: Sendable, Hashable, Codable {
     /// Opens it with the 24 words. Throws `wrongRecoverySecret` for words
     /// it wasn't sealed to, `invalidStoredKey` when it's damaged.
     public func open(with secret: RecoverySecret) throws -> SessionSpaceKey {
-        guard secret.keyAgreementPublicKey == recoveryPublicKey else { throw MindCryptoError.wrongRecoverySecret }
+        let isPostQuantum = secret.envelopePublicKey == recoveryPublicKey
+        guard isPostQuantum || secret.keyAgreementPublicKey == recoveryPublicKey else { throw MindCryptoError.wrongRecoverySecret }
         do {
-            var recipient = try HPKE.Recipient(privateKey: secret.keyAgreementKey, ciphersuite: JournalBackup.ciphersuite,
-                                               info: Self.hpkeInfo, encapsulatedKey: encapsulatedKey)
+            if isPostQuantum {
+                return try SessionSpaceKey(material: try PostQuantumKEM.open(sealedKey, encapsulatedKey: encapsulatedKey, with: secret.envelopeKey,
+                                                                             info: Self.hpkeInfo, authenticating: recoveryPublicKey))
+            }
+            var recipient = try HPKE.Recipient(privateKey: secret.keyAgreementKey, ciphersuite: JournalBackup.legacyCiphersuite,
+                                               info: Self.legacyHPKEInfo, encapsulatedKey: encapsulatedKey)
             return try SessionSpaceKey(material: try recipient.open(sealedKey, authenticating: recoveryPublicKey))
         } catch {
             throw MindCryptoError.invalidStoredKey

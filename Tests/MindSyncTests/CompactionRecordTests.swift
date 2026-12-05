@@ -11,18 +11,18 @@ struct CompactionRecordTests {
     let accountID = UUID()
     let phone: DeviceIdentity
     let iPad: DeviceIdentity
-    let recovery: DeviceSigningKey
+    let recovery: HybridSigningKey
 
     init() throws {
         phone = try .generate(deviceID: UUID(), preferSecureEnclave: false)
         iPad = try .generate(deviceID: UUID(), preferSecureEnclave: false)
-        recovery = try .generate(preferSecureEnclave: false)
+        recovery = try .generateForTests()
     }
 
     /// genesis(phone) → add(iPad) → revoke(iPad) → rotate to 2.
     func afterRemoval() throws -> (beforeRotation: VerifiedDeviceList, list: VerifiedDeviceList) {
         let epoch1 = KeyEpoch.generate(number: 1)
-        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: phone, recoverySigningPublicKey: recovery.publicKey, epoch: epoch1, details: nil)
+        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: phone, recoverySigningKey: recovery.publicKey, epoch: epoch1, details: nil)
         let add = try DeviceListAuthor.addDevice(iPad.publicKeys, details: nil, epoch: epoch1, to: genesis.list, signer: .device(phone))
         let revoke = try DeviceListAuthor.revokeDevice(iPad.deviceID, lastAcceptedDeviceSeq: 3, in: add.list, signer: .device(phone))
         let rotate = try DeviceListAuthor.rotateEpoch(to: .generate(number: 2), in: revoke.list, signer: .device(phone))

@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
@@ -15,8 +15,8 @@ let package = Package(
     name: "MindCore",
     platforms: [
         // Provisional; see PROJECT.md §14 (minimum OS versions TBD).
-        .iOS(.v18),
-        .macOS(.v15),
+        .iOS(.v26),
+        .macOS(.v26),
     ],
     products: [
         .library(name: "MindCrypto", targets: ["MindCrypto"]),

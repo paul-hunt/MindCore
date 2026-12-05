@@ -18,8 +18,9 @@ import Foundation
 /// associated data: chunks can't be reordered, dropped, cut short or moved
 /// to another backup. The content key is locked for each recipient in the
 /// header:
-/// - the recovery public key, with HPKE (DHKEM(P-256, HKDF-SHA256),
-///   AES-256-GCM), so the 24 words always open it;
+/// - the recovery public key, with HPKE and X-Wing (`PostQuantumKEM`), so
+///   the 24 words always open it and a future quantum computer can't
+///   (version 2; version 1 files used DHKEM(P-256) and still open);
 /// - optionally an epoch's backup key, so any device holding that epoch
 ///   opens it without the words.
 public struct JournalBackup: Sendable {
@@ -34,17 +35,21 @@ public struct JournalBackup: Sendable {
     }
 
     public enum Recipient: Sendable, Hashable, Codable {
-        /// The content key, HPKE-sealed to this recovery public key.
+        /// The content key, HPKE-sealed to this recovery public key: X-Wing
+        /// (1,216 bytes) from version 2, P-256 (33 bytes) in version 1.
         case recovery(publicKey: Data, encapsulatedKey: Data, sealedKey: Data)
         /// The content key under an epoch's backup key (AES-GCM combined).
         case epoch(number: UInt32, sealedKey: Data)
     }
 
     static let magic = Data("MMBACKUP".utf8)
-    static let version: UInt8 = 1
+    static let version: UInt8 = 2
+    static let readableVersions: Set<UInt8> = [1, 2]
     static let chunkSize = 1 << 20
-    static let hpkeInfo = Data("milliMind backup v1".utf8)
-    static let ciphersuite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
+    static let hpkeInfo = Data("milliMind backup v2".utf8)
+    /// Version 1's recovery recipient.
+    static let legacyHPKEInfo = Data("milliMind backup v1".utf8)
+    static let legacyCiphersuite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
 
     static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -61,7 +66,8 @@ public struct JournalBackup: Sendable {
 
     // MARK: Making one
 
-    /// Seals `contents` for the recovery public key and, optionally, an epoch.
+    /// Seals `contents` for the X-Wing recovery public key and, optionally, an
+    /// epoch. Throws `legacyRecoveryKey` for a P-256 one.
     public static func seal(
         _ contents: Data,
         recordCount: Int,
@@ -70,19 +76,34 @@ public struct JournalBackup: Sendable {
         accountID: UUID? = nil,
         createdAt: Date = .now
     ) throws -> Data {
+        try seal(contents, recordCount: recordCount, recoveryPublicKey: recoveryPublicKey, epoch: epoch, accountID: accountID, createdAt: createdAt, version: version)
+    }
+
+    /// `version` 1 seals to a P-256 recovery key, as the first builds did:
+    /// only so tests can prove those files still open.
+    static func seal(
+        _ contents: Data,
+        recordCount: Int,
+        recoveryPublicKey: Data,
+        epoch: KeyEpoch?,
+        accountID: UUID?,
+        createdAt: Date,
+        version: UInt8
+    ) throws -> Data {
         let backupID = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let keyBytes = contentKey.withUnsafeBytes { Data($0) }
 
-        guard let recoveryKey = try? P256.KeyAgreement.PublicKey(compressedRepresentation: recoveryPublicKey) else {
-            throw MindCryptoError.invalidPublicKey
+        var recipients: [Recipient]
+        if version == 1 {
+            var sender = try HPKE.Sender(recipientKey: try P256.KeyAgreement.PublicKey(compressedRepresentation: recoveryPublicKey),
+                                         ciphersuite: legacyCiphersuite, info: legacyHPKEInfo)
+            recipients = [.recovery(publicKey: recoveryPublicKey, encapsulatedKey: sender.encapsulatedKey, sealedKey: try sender.seal(keyBytes, authenticating: backupID.rawBytes))]
+        } else {
+            guard !DevicePublicKeys.isWellFormedKey(recoveryPublicKey) else { throw MindCryptoError.legacyRecoveryKey }
+            let sealed = try PostQuantumKEM.seal(keyBytes, to: recoveryPublicKey, info: hpkeInfo, authenticating: backupID.rawBytes)
+            recipients = [.recovery(publicKey: recoveryPublicKey, encapsulatedKey: sealed.encapsulatedKey, sealedKey: sealed.ciphertext)]
         }
-        var sender = try HPKE.Sender(recipientKey: recoveryKey, ciphersuite: ciphersuite, info: hpkeInfo)
-        var recipients = [Recipient.recovery(
-            publicKey: recoveryPublicKey,
-            encapsulatedKey: sender.encapsulatedKey,
-            sealedKey: try sender.seal(keyBytes, authenticating: backupID.rawBytes)
-        )]
         if let epoch {
             let box = try AES.GCM.seal(keyBytes, using: epoch.key(for: .backups), authenticating: backupID.rawBytes + bigEndian(epoch.number))
             guard let combined = box.combined else { throw MindCryptoError.invalidBackup }
@@ -120,7 +141,7 @@ public struct JournalBackup: Sendable {
         let bytes = Data(file)
         guard bytes.count > Self.magic.count + 5, bytes.prefix(Self.magic.count) == Self.magic else { throw MindCryptoError.invalidBackup }
         var offset = Self.magic.count
-        guard bytes[bytes.startIndex + offset] == Self.version else { throw MindCryptoError.unsupportedBackupVersion }
+        guard Self.readableVersions.contains(bytes[bytes.startIndex + offset]) else { throw MindCryptoError.unsupportedBackupVersion }
         offset += 1
         let length = Int(Self.readUInt32(bytes, at: offset))
         offset += 4
@@ -141,10 +162,18 @@ public struct JournalBackup: Sendable {
 
     /// Opens it with the 24 words.
     public func open(with secret: RecoverySecret) throws -> Data {
-        for case .recovery(let publicKey, let encapsulatedKey, let sealedKey) in header.recipients where publicKey == secret.keyAgreementPublicKey {
+        let postQuantum = secret.envelopePublicKey
+        let legacy = secret.keyAgreementPublicKey
+        for case .recovery(let publicKey, let encapsulatedKey, let sealedKey) in header.recipients where publicKey == postQuantum || publicKey == legacy {
             do {
-                var recipient = try HPKE.Recipient(privateKey: secret.keyAgreementKey, ciphersuite: Self.ciphersuite, info: Self.hpkeInfo, encapsulatedKey: encapsulatedKey)
-                return try contents(with: SymmetricKey(data: try recipient.open(sealedKey, authenticating: header.backupID.rawBytes)))
+                let key: Data
+                if publicKey == postQuantum {
+                    key = try PostQuantumKEM.open(sealedKey, encapsulatedKey: encapsulatedKey, with: secret.envelopeKey, info: Self.hpkeInfo, authenticating: header.backupID.rawBytes)
+                } else {
+                    var recipient = try HPKE.Recipient(privateKey: secret.keyAgreementKey, ciphersuite: Self.legacyCiphersuite, info: Self.legacyHPKEInfo, encapsulatedKey: encapsulatedKey)
+                    key = try recipient.open(sealedKey, authenticating: header.backupID.rawBytes)
+                }
+                return try contents(with: SymmetricKey(data: key))
             } catch {
                 throw MindCryptoError.invalidBackup
             }

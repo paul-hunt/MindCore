@@ -28,7 +28,8 @@ struct KeyEnvelopeTests {
 
         #expect(throws: MindCryptoError.invalidKeyEnvelope) { try envelope.open(with: other) }
         // Same ID, different keys: as if the server substituted a key.
-        let impostor = DeviceIdentity(deviceID: device.deviceID, signingKey: other.signingKey, keyAgreementKey: other.keyAgreementKey)
+        let impostor = DeviceIdentity(deviceID: device.deviceID, signingKey: other.signingKey, keyAgreementKey: other.keyAgreementKey,
+                                      postQuantumSigningKey: other.postQuantumSigningKey, envelopeKey: other.envelopeKey)
         #expect(throws: MindCryptoError.invalidKeyEnvelope) { try envelope.open(with: impostor) }
     }
 

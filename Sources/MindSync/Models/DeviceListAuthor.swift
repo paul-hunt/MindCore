@@ -15,7 +15,7 @@ public enum DeviceListAuthor {
     public static func genesis(
         accountID: UUID,
         identity: DeviceIdentity,
-        recoverySigningPublicKey: Data,
+        recoverySigningKey: HybridPublicKey,
         epoch: KeyEpoch,
         details: DeviceDetails? = nil,
         at date: Date = .now
@@ -29,7 +29,10 @@ public enum DeviceListAuthor {
             subjectDeviceID: keys.deviceID,
             subjectSigningPublicKey: keys.signingKey,
             subjectKeyAgreementPublicKey: keys.keyAgreementKey,
-            recoverySigningPublicKey: recoverySigningPublicKey,
+            subjectPostQuantumSigningPublicKey: keys.postQuantumSigningKey,
+            subjectEnvelopePublicKey: keys.envelopeKey,
+            recoverySigningPublicKey: recoverySigningKey.classical,
+            recoveryPostQuantumSigningPublicKey: recoverySigningKey.postQuantum,
             epochNumber: 1,
             epochCommitment: epoch.commitment,
             signerDeviceID: keys.deviceID,
@@ -37,7 +40,7 @@ public enum DeviceListAuthor {
             encryptedDetails: try details?.seal(accountID: accountID, deviceID: keys.deviceID, epoch: epoch),
             signature: Data()
         )
-        let entry = unsigned.signed(try identity.signingKey.signature(for: unsigned.signedContent(accountID: accountID)))
+        let entry = unsigned.signed(try identity.hybridSigningKey.signature(for: unsigned.signedContent(accountID: accountID)))
         return (entry, try VerifiedDeviceList(genesis: entry, accountID: accountID))
     }
 
@@ -58,6 +61,8 @@ public enum DeviceListAuthor {
                 subjectDeviceID: device.deviceID,
                 subjectSigningPublicKey: device.signingKey,
                 subjectKeyAgreementPublicKey: device.keyAgreementKey,
+                subjectPostQuantumSigningPublicKey: device.postQuantumSigningKey,
+                subjectEnvelopePublicKey: device.envelopeKey,
                 signerDeviceID: signer.deviceID, timestamp: timestamp,
                 encryptedDetails: encryptedDetails, signature: Data()
             )
@@ -105,7 +110,7 @@ public enum DeviceListAuthor {
 
     /// Replaces the recovery signing key (§5.7).
     public static func rotateRecovery(
-        to recoverySigningPublicKey: Data,
+        to recoverySigningKey: HybridPublicKey,
         in list: VerifiedDeviceList,
         signer: DeviceListSigner,
         at date: Date = .now
@@ -113,7 +118,8 @@ public enum DeviceListAuthor {
         try append(to: list, signer: signer, at: date) { seq, prev, timestamp in
             DeviceListEntry(
                 seq: seq, prevEntryHash: prev, action: .rotateRecovery,
-                recoverySigningPublicKey: recoverySigningPublicKey,
+                recoverySigningPublicKey: recoverySigningKey.classical,
+                recoveryPostQuantumSigningPublicKey: recoverySigningKey.postQuantum,
                 signerDeviceID: signer.deviceID, timestamp: timestamp, signature: Data()
             )
         }

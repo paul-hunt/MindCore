@@ -17,7 +17,7 @@ struct PairingTests {
     init() throws {
         trusted = try .generate(deviceID: UUID(), preferSecureEnclave: false)
         newcomer = try .generate(deviceID: UUID(), preferSecureEnclave: false)
-        genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: trusted, recoverySigningPublicKey: try DeviceSigningKey.generate(preferSecureEnclave: false).publicKey, epoch: epoch)
+        genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: trusted, recoverySigningKey: try HybridSigningKey.generateForTests().publicKey, epoch: epoch)
     }
 
     @Test func theCodeRoundTripsAndFitsAQRCode() throws {
@@ -26,7 +26,7 @@ struct PairingTests {
         #expect(text.count < 300)
         let scanned = try PairingInvitation(text: text)
         #expect(scanned == host.invitation)
-        #expect(scanned.displayer == trusted.publicKeys)
+        #expect(scanned.displayer == PairingDisplayer(trusted.publicKeys))
         #expect(scanned.expiresAt.timeIntervalSinceNow <= PairingInvitation.maximumLifetime)
     }
 
@@ -98,7 +98,7 @@ struct PairingTests {
     @Test func withoutTheCodeNothingOpens() throws {
         var host = PairingHost(identity: trusted, role: .trustedDevice)
         // Someone who knows the trusted device's public keys and request ID, but not the secret.
-        let guess = PairingInvitation(requestID: host.invitation.requestID, displayerRole: .trustedDevice, displayer: trusted.publicKeys, secret: Data(count: 32), expiresAt: host.invitation.expiresAt)
+        let guess = PairingInvitation(requestID: host.invitation.requestID, displayerRole: .trustedDevice, displayer: PairingDisplayer(trusted.publicKeys), secret: Data(count: 32), expiresAt: host.invitation.expiresAt)
         let (_, first) = try PairingChannel.start(scanning: guess, firstMessage: Data("hi".utf8))
         #expect(throws: PairingError.invalidMessage) { try host.accept(first) }
         #expect(!host.isUsed)

@@ -6,7 +6,8 @@ import Foundation
 import MindCrypto
 
 /// What the pairing QR code holds (PROJECT.md §5.5 step 2): the displaying
-/// device's identity and a fresh one-time 256-bit pairing secret.
+/// device's ID and P-256 keys (`PairingDisplayer`) and a fresh one-time
+/// 256-bit pairing secret.
 ///
 /// The secret never goes to the server. Everything relayed afterwards is
 /// encrypted and authenticated with it (`PairingChannel`), so the server can
@@ -25,7 +26,7 @@ public struct PairingInvitation: Sendable, Hashable {
 
     public let requestID: UUID
     public let displayerRole: PairingRole
-    public let displayer: DevicePublicKeys
+    public let displayer: PairingDisplayer
     let secret: Data
     public let expiresAt: Date
 
@@ -44,13 +45,13 @@ public struct PairingInvitation: Sendable, Hashable {
         return PairingInvitation(
             requestID: requestID,
             displayerRole: displayerRole,
-            displayer: displayer,
+            displayer: PairingDisplayer(displayer),
             secret: secret,
             expiresAt: Date(timeIntervalSince1970: (now.timeIntervalSince1970 + lifetime).rounded(.down))
         )
     }
 
-    init(requestID: UUID, displayerRole: PairingRole, displayer: DevicePublicKeys, secret: Data, expiresAt: Date) {
+    init(requestID: UUID, displayerRole: PairingRole, displayer: PairingDisplayer, secret: Data, expiresAt: Date) {
         self.requestID = requestID
         self.displayerRole = displayerRole
         self.displayer = displayer
@@ -79,7 +80,7 @@ public struct PairingInvitation: Sendable, Hashable {
         }
         let requestID = UUID(bytes: take(16))
         let deviceID = UUID(bytes: take(16))
-        let keys = DevicePublicKeys(deviceID: deviceID, signingKey: Data(take(Self.keySize)), keyAgreementKey: Data(take(Self.keySize)))
+        let keys = PairingDisplayer(deviceID: deviceID, signingKey: Data(take(Self.keySize)), keyAgreementKey: Data(take(Self.keySize)))
         let secret = Data(take(Self.secretSize))
         let seconds = take(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
         guard keys.isWellFormed else { throw .invalidCode }

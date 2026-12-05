@@ -9,13 +9,13 @@ import MindCrypto
 public struct DeviceListSigner: Sendable {
     /// `nil` for the recovery key.
     public let deviceID: UUID?
-    public let key: DeviceSigningKey
+    public let key: HybridSigningKey
 
     public static func device(_ identity: DeviceIdentity) -> DeviceListSigner {
-        DeviceListSigner(deviceID: identity.deviceID, key: identity.signingKey)
+        DeviceListSigner(deviceID: identity.deviceID, key: identity.hybridSigningKey)
     }
 
-    public static func recovery(_ key: DeviceSigningKey) -> DeviceListSigner {
+    public static func recovery(_ key: HybridSigningKey) -> DeviceListSigner {
         DeviceListSigner(deviceID: nil, key: key)
     }
 }

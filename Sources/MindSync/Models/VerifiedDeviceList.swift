@@ -7,6 +7,9 @@ import MindCrypto
 /// A device list this device has verified itself, entry by entry, from the
 /// genesis entry (PROJECT.md §5.4).
 ///
+/// Every entry's signature is hybrid, ECDSA and ML-DSA-65, and both halves
+/// must verify (design/POST_QUANTUM.md): adding a device needs both broken.
+///
 /// This is the only source of truth for which devices are trusted. Before
 /// wrapping keys to a device or accepting its records, check it here: never
 /// trust a server-supplied list, authorization state or public key.
@@ -17,8 +20,8 @@ public struct VerifiedDeviceList: Sendable {
     public private(set) var devices: [UUID: AuthorizedDevice] = [:]
     /// Revoked devices, by ID. A revoked ID is never trusted again.
     public private(set) var revoked: [UUID: RevokedDevice] = [:]
-    /// Compressed P-256 public key of the current recovery signing key (§5.7).
-    public private(set) var recoverySigningPublicKey: Data
+    /// The current recovery signing key, both halves (§5.7).
+    public private(set) var recoverySigningKey: HybridPublicKey
     /// The newest key epoch.
     public private(set) var currentEpoch: UInt32
     /// `KeyEpoch.commitment` for every epoch, by number.
@@ -60,12 +63,12 @@ public struct VerifiedDeviceList: Sendable {
         guard entry.action == .genesis,
               let keys = entry.subjectKeys, keys.isWellFormed,
               entry.signerDeviceID == keys.deviceID,
-              let recoveryKey = entry.recoverySigningPublicKey, DevicePublicKeys.isWellFormedKey(recoveryKey),
+              let recoveryKey = entry.recoverySigningKey, recoveryKey.isWellFormed,
               entry.epochNumber == 1,
               let commitment = entry.epochCommitment, commitment.count == 32,
               entry.revokedAfterDeviceSeq == nil
         else { throw .invalidEntry(seq: seq) }
-        guard SignatureVerifier.isValid(entry.signature, for: entry.signedContent(accountID: accountID), publicKey: keys.signingKey) else {
+        guard keys.hybridSigningKey.isValidSignature(entry.signature, for: entry.signedContent(accountID: accountID)) else {
             throw .badSignature(seq: seq)
         }
         let hash = entry.hash(accountID: accountID)
@@ -73,7 +76,7 @@ public struct VerifiedDeviceList: Sendable {
         self.head = DeviceListHead(seq: 1, entryHash: hash)
         self.entryHashes = [hash]
         self.devices = [keys.deviceID: AuthorizedDevice(keys: keys, addedAtSeq: 1, encryptedDetails: entry.encryptedDetails)]
-        self.recoverySigningPublicKey = recoveryKey
+        self.recoverySigningKey = recoveryKey
         self.currentEpoch = 1
         self.epochCommitments = [1: commitment]
     }
@@ -85,14 +88,14 @@ public struct VerifiedDeviceList: Sendable {
         guard entry.prevEntryHash == head.entryHash else { throw .brokenLink(seq: seq) }
 
         // Who signed it, and are they allowed to?
-        let signerKey: Data
+        let signerKey: HybridPublicKey
         if let signer = entry.signerDeviceID {
             guard let device = devices[signer] else { throw .unauthorizedSigner(seq: seq) }
-            signerKey = device.keys.signingKey
+            signerKey = device.keys.hybridSigningKey
         } else {
-            signerKey = recoverySigningPublicKey
+            signerKey = recoverySigningKey
         }
-        guard SignatureVerifier.isValid(entry.signature, for: entry.signedContent(accountID: accountID), publicKey: signerKey) else {
+        guard signerKey.isValidSignature(entry.signature, for: entry.signedContent(accountID: accountID)) else {
             throw .badSignature(seq: seq)
         }
         if needsEpochRotation, entry.action != .revokeDevice, entry.action != .rotateEpoch {
@@ -106,7 +109,7 @@ public struct VerifiedDeviceList: Sendable {
 
         case .addDevice:
             guard let keys = entry.subjectKeys, keys.isWellFormed,
-                  entry.recoverySigningPublicKey == nil, entry.epochNumber == nil,
+                  !entry.hasRecoveryKey, entry.epochNumber == nil,
                   entry.epochCommitment == nil, entry.revokedAfterDeviceSeq == nil,
                   devices[keys.deviceID] == nil, revoked[keys.deviceID] == nil,
                   !knownSigningKeys.contains(keys.signingKey)
@@ -117,7 +120,8 @@ public struct VerifiedDeviceList: Sendable {
             guard let subject = entry.subjectDeviceID, let device = devices[subject],
                   let lastSeq = entry.revokedAfterDeviceSeq,
                   entry.subjectSigningPublicKey == nil || entry.subjectSigningPublicKey == device.keys.signingKey,
-                  entry.recoverySigningPublicKey == nil, entry.epochNumber == nil, entry.epochCommitment == nil
+                  entry.subjectKeyAgreementPublicKey == nil, entry.subjectPostQuantumSigningPublicKey == nil, entry.subjectEnvelopePublicKey == nil,
+                  !entry.hasRecoveryKey, entry.epochNumber == nil, entry.epochCommitment == nil
             else { throw .invalidEntry(seq: seq) }
             next.devices[subject] = nil
             next.revoked[subject] = RevokedDevice(keys: device.keys, revokedAtSeq: seq, lastAcceptedDeviceSeq: lastSeq)
@@ -126,7 +130,7 @@ public struct VerifiedDeviceList: Sendable {
         case .rotateEpoch:
             guard let number = entry.epochNumber, number == currentEpoch + 1,
                   let commitment = entry.epochCommitment, commitment.count == 32,
-                  entry.subjectDeviceID == nil, entry.recoverySigningPublicKey == nil, entry.revokedAfterDeviceSeq == nil
+                  entry.subjectDeviceID == nil, !entry.hasSubjectKeys, !entry.hasRecoveryKey, entry.revokedAfterDeviceSeq == nil
             else { throw .invalidEntry(seq: seq) }
             next.currentEpoch = number
             next.epochCommitments[number] = commitment
@@ -134,10 +138,11 @@ public struct VerifiedDeviceList: Sendable {
             next.needsEpochRotation = false
 
         case .rotateRecovery:
-            guard let key = entry.recoverySigningPublicKey, DevicePublicKeys.isWellFormedKey(key), key != recoverySigningPublicKey,
-                  entry.subjectDeviceID == nil, entry.epochNumber == nil, entry.epochCommitment == nil, entry.revokedAfterDeviceSeq == nil
+            guard let key = entry.recoverySigningKey, key.isWellFormed,
+                  key.classical != recoverySigningKey.classical, key.postQuantum != recoverySigningKey.postQuantum,
+                  entry.subjectDeviceID == nil, !entry.hasSubjectKeys, entry.epochNumber == nil, entry.epochCommitment == nil, entry.revokedAfterDeviceSeq == nil
             else { throw .invalidEntry(seq: seq) }
-            next.recoverySigningPublicKey = key
+            next.recoverySigningKey = key
         }
 
         let hash = entry.hash(accountID: accountID)
@@ -171,6 +176,6 @@ public struct VerifiedDeviceList: Sendable {
 
     /// Signing keys of every device ever listed, trusted or revoked.
     private var knownSigningKeys: Set<Data> {
-        Set(devices.values.map(\.keys.signingKey) + revoked.values.map(\.keys.signingKey) + [recoverySigningPublicKey])
+        Set(devices.values.map(\.keys.signingKey) + revoked.values.map(\.keys.signingKey) + [recoverySigningKey.classical])
     }
 }

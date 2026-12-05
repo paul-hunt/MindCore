@@ -25,7 +25,7 @@ public enum Pairing {
         identity: DeviceIdentity,
         at date: Date = .now
     ) throws -> (entry: DeviceListEntry, list: VerifiedDeviceList, welcome: PairingWelcome) {
-        if let invitation, invitation.displayerRole == .newDevice, invitation.displayer != hello.device {
+        if let invitation, invitation.displayerRole == .newDevice, !invitation.displayer.matches(hello.device) {
             throw PairingError.keyMismatch
         }
         guard hello.device.isWellFormed else { throw PairingError.keyMismatch }

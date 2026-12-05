@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
+import CryptoKit
 import Foundation
 @testable import MindCrypto
 import Testing
@@ -47,7 +48,7 @@ struct SessionSpaceKeyTests {
         let secret = RecoverySecret.generate()
         let id = UUID()
         let sealed = try key.seal(text, recordID: id)
-        let wrapped = try WrappedSessionSpaceKey(key, recoveryPublicKey: secret.keyAgreementPublicKey)
+        let wrapped = try WrappedSessionSpaceKey(key, recoveryPublicKey: secret.envelopePublicKey)
         let stored = try WrappedSessionSpaceKey(encoded: try wrapped.encoded())
         #expect(stored == wrapped)
         #expect(try stored.open(with: secret).open(sealed, recordID: id) == text)
@@ -57,11 +58,25 @@ struct SessionSpaceKeyTests {
 
     @Test func aDamagedWrappedCopyIsRefused() throws {
         let secret = RecoverySecret.generate()
-        let wrapped = try WrappedSessionSpaceKey(SessionSpaceKey.generate(), recoveryPublicKey: secret.keyAgreementPublicKey)
+        let wrapped = try WrappedSessionSpaceKey(SessionSpaceKey.generate(), recoveryPublicKey: secret.envelopePublicKey)
         var sealedKey = wrapped.sealedKey
         sealedKey[sealedKey.startIndex] ^= 0x01
         let damaged = WrappedSessionSpaceKey(recoveryPublicKey: wrapped.recoveryPublicKey, encapsulatedKey: wrapped.encapsulatedKey, sealedKey: sealedKey)
         #expect(throws: MindCryptoError.invalidStoredKey) { try damaged.open(with: secret) }
         #expect(throws: MindCryptoError.invalidPublicKey) { try WrappedSessionSpaceKey(SessionSpaceKey.generate(), recoveryPublicKey: Data(count: 33)) }
+        #expect(throws: MindCryptoError.legacyRecoveryKey) { try WrappedSessionSpaceKey(SessionSpaceKey.generate(), recoveryPublicKey: secret.keyAgreementPublicKey) }
+    }
+
+    @Test func aCopySealedToTheOlderP256KeyStillOpens() throws {
+        let key = SessionSpaceKey.generate()
+        let secret = RecoverySecret.generate()
+        let publicKey = secret.keyAgreementPublicKey
+        var sender = try HPKE.Sender(recipientKey: try P256.KeyAgreement.PublicKey(compressedRepresentation: publicKey),
+                                     ciphersuite: JournalBackup.legacyCiphersuite, info: WrappedSessionSpaceKey.legacyHPKEInfo)
+        let sealedKey = try sender.seal(key.material, authenticating: publicKey)
+        let legacy = WrappedSessionSpaceKey(recoveryPublicKey: publicKey, encapsulatedKey: sender.encapsulatedKey, sealedKey: sealedKey)
+        #expect(legacy.isLegacy)
+        #expect(try legacy.open(with: RecoverySecret(words: secret.words)).material == key.material)
+        #expect(!(try WrappedSessionSpaceKey(key, recoveryPublicKey: secret.envelopePublicKey)).isLegacy)
     }
 }

@@ -20,7 +20,7 @@ public struct CaptureInbox: Sendable {
     }
 
     /// Seals and stores a capture, replacing any earlier version of it.
-    public func write(_ record: CaptureRecord, to publicKey: Curve25519.KeyAgreement.PublicKey) throws {
+    public func write(_ record: CaptureRecord, to publicKey: Data) throws {
         try prepareDirectory()
         let sealed = try CaptureSealer.seal(record, to: publicKey)
         #if os(iOS)
@@ -40,7 +40,7 @@ public struct CaptureInbox: Sendable {
     }
 
     /// Opens one capture. Needs the inbox private key, so only after unlock.
-    public func open(id: UUID, with privateKey: Curve25519.KeyAgreement.PrivateKey) throws -> CaptureRecord {
+    public func open(id: UUID, with privateKey: CaptureInboxKey) throws -> CaptureRecord {
         try CaptureSealer.open(Data(contentsOf: url(for: id)), id: id, with: privateKey)
     }
 

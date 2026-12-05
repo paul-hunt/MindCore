@@ -21,9 +21,12 @@ public struct RecoverySecret: Sendable {
 
     /// Domain labels for keys derived from the secret. Fixed forever once
     /// shipped: changing one would orphan every recovery envelope.
-    static let keyEncryptionLabel = "milliMind.v1.recovery-kek"
+    /// ("milliMind.v1.recovery-kek" wrapped the first recovery envelopes;
+    /// retired with them.)
     static let signingLabel = "milliMind.v1.recovery-signing"
     static let keyAgreementLabel = "milliMind.v1.recovery-key-agreement"
+    static let envelopeLabel = "milliMind.v2.recovery-xwing"
+    static let postQuantumSigningLabel = "milliMind.v2.recovery-mldsa"
 
     private let entropy: SymmetricKey
 
@@ -98,11 +101,6 @@ public struct RecoverySecret: Sendable {
 
     // MARK: Derived keys
 
-    /// Wraps the recovery envelope (§5.7).
-    public var keyEncryptionKey: SymmetricKey {
-        HKDF<SHA256>.deriveKey(inputKeyMaterial: entropy, info: Data(Self.keyEncryptionLabel.utf8), outputByteCount: 32)
-    }
-
     /// Signs the `addDevice` entry for a recovering device when no trusted
     /// device remains (§5.7). Its public key is in the genesis entry.
     public var signingKey: DeviceSigningKey {
@@ -120,9 +118,9 @@ public struct RecoverySecret: Sendable {
         fatalError("No valid P-256 key in 256 HKDF outputs")
     }
 
-    /// Opens recovery envelopes locked to the recovery public key, which any
-    /// trusted device can do without knowing the secret (after rotations).
-    public var keyAgreementKey: P256.KeyAgreement.PrivateKey {
+    /// The P-256 recovery key that backups and Session space key copies were
+    /// sealed to before X-Wing. Kept only to open those.
+    var keyAgreementKey: P256.KeyAgreement.PrivateKey {
         for counter in UInt8(0)...UInt8.max {
             var info = Data(Self.keyAgreementLabel.utf8)
             info.append(counter)
@@ -134,12 +132,43 @@ public struct RecoverySecret: Sendable {
         fatalError("No valid P-256 key in 256 HKDF outputs")
     }
 
-    /// The recovery public key (compressed), certified by the recovery
-    /// signing key in `RecoveryKeyCertificate`.
+    /// The P-256 recovery public key (compressed), as older backup files
+    /// and saved backup keys name it.
     public var keyAgreementPublicKey: Data { keyAgreementKey.publicKey.compressedRepresentation }
 
-    /// The recovery signing public key, as recorded in the device list.
+    /// The X-Wing recovery key (design/POST_QUANTUM.md): recovery envelopes,
+    /// backups and Session space key copies are sealed to its public half,
+    /// which any trusted device can do without knowing the secret.
+    var envelopeKey: XWingMLKEM768X25519.PrivateKey {
+        // Any 32 bytes are a valid X-Wing seed.
+        try! PostQuantumKEM.privateKey(seed: derived(Self.envelopeLabel))
+    }
+
+    /// The X-Wing recovery public key (raw, 1,216 bytes), certified by the
+    /// recovery signing keys in `RecoveryKeyCertificate`.
+    public var envelopePublicKey: Data { envelopeKey.publicKey.rawRepresentation }
+
+    /// The ML-DSA-65 half of the recovery signing key.
+    public var postQuantumSigningKey: DevicePostQuantumSigningKey {
+        // Any 32 bytes are a valid ML-DSA seed.
+        try! .derived(seed: derived(Self.postQuantumSigningLabel))
+    }
+
+    /// Signs as the recovery secret: the `addDevice` entry for a recovering
+    /// device, the recovery certificate.
+    public var hybridSigningKey: HybridSigningKey {
+        HybridSigningKey(classical: signingKey, postQuantum: postQuantumSigningKey)
+    }
+
+    /// The recovery signing public key (P-256 half).
     public var signingPublicKey: Data { signingKey.publicKey }
+
+    /// The recovery signing public key, both halves, as recorded in the device list.
+    public var hybridSigningPublicKey: HybridPublicKey { hybridSigningKey.publicKey }
+
+    private func derived(_ label: String) -> Data {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: entropy, info: Data(label.utf8), outputByteCount: 32).withUnsafeBytes { Data($0) }
+    }
 
     // MARK: Word list
 

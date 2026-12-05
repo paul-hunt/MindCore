@@ -6,7 +6,7 @@ These modules hold everything that decides whether your journal stays private: e
 
 | Module | Responsibility |
 |---|---|
-| `MindCrypto` | Key epochs, HKDF domain separation, AES-GCM envelope sealing, size padding |
+| `MindCrypto` | Key epochs, HKDF domain separation, AES-GCM envelope sealing, size padding, X-Wing HPKE and hybrid signatures |
 | `MindSecurity` | Keychain tiers and access rules (background vs. strict), app-lock key enforcement |
 | `MindSync` | Envelope and device-list formats, hash-chain verification, checkpoints |
 | `MindAPI` | The only networking code in milliMind; HTTPS to an allowlisted sync host |
@@ -18,6 +18,7 @@ These modules hold everything that decides whether your journal stays private: e
 - Devices, not the server, decide which devices belong to an account (signed, hash-chained device list). Pairing requires a QR-code scan.
 - Key rotation always generates fresh random keys; a revoked device cannot read anything written after rotation.
 - Withheld, replayed, reordered, or forged records are detectable.
+- Built for a post-quantum world: every key locked to a public key (key envelopes, the recovery envelope, backups) uses hybrid X-Wing (ML-KEM-768 + X25519) HPKE, and the device list, recovery certificate and compaction records carry hybrid ECDSA P-256 + ML-DSA-65 signatures that devices verify in full.
 
 See PROJECT.md §5–§6 for the full design and its stated limitations.
 
@@ -40,7 +41,7 @@ swift test
 Scripts/check-boundary.sh
 ```
 
-Requires Xcode 16 or later. Minimum OS versions are provisional (iOS 18, macOS 15).
+Requires Xcode 26 or later. Minimum OS versions are iOS 26 and macOS 26, for CryptoKit's post-quantum X-Wing and ML-DSA.
 
 ## Status
 

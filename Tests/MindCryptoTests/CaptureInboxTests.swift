@@ -10,7 +10,7 @@ import Testing
 struct CaptureInboxTests {
     static let marker = "zebracornflower"
 
-    let inboxKey = Curve25519.KeyAgreement.PrivateKey()
+    let inboxKey = try! CaptureInboxKey.generate()
     let directory = FileManager.default.temporaryDirectory.appending(path: "CaptureInboxTests-\(UUID().uuidString)")
     var inbox: CaptureInbox { CaptureInbox(directory: directory) }
 
@@ -30,6 +30,30 @@ struct CaptureInboxTests {
         #expect(try CaptureSealer.open(sealed, id: original.id, with: inboxKey) == original)
     }
 
+    @Test func newKeysAreXWingAndKeepThroughTheKeychain() throws {
+        #expect(!inboxKey.isLegacy)
+        #expect(inboxKey.publicKey.count == PostQuantumKEM.publicKeySize)
+        let stored = try CaptureInboxKey(storedRepresentation: inboxKey.storedRepresentation)
+        #expect(stored.publicKey == inboxKey.publicKey)
+        let original = record()
+        #expect(try CaptureSealer.open(CaptureSealer.seal(original, to: inboxKey.publicKey), id: original.id, with: stored) == original)
+    }
+
+    @Test func capturesSealedToAnOlderX25519KeyStillOpen() throws {
+        let legacy = Curve25519.KeyAgreement.PrivateKey()
+        let key = try CaptureInboxKey(storedRepresentation: legacy.rawRepresentation)
+        #expect(key.isLegacy)
+        let original = record()
+        let sealed = try CaptureSealer.seal(original, to: legacy.publicKey.rawRepresentation)
+        #expect(sealed[4] == 1)
+        #expect(try CaptureSealer.open(sealed, id: original.id, with: key) == original)
+        // Not with the new key, and a new-key capture not with the old.
+        #expect(throws: (any Error).self) { try CaptureSealer.open(sealed, id: original.id, with: inboxKey) }
+        let current = try CaptureSealer.seal(original, to: inboxKey.publicKey)
+        #expect(current[4] == 2)
+        #expect(throws: (any Error).self) { try CaptureSealer.open(current, id: original.id, with: key) }
+    }
+
     @Test func sealedCaptureContainsNoPlaintext() throws {
         let sealed = try CaptureSealer.seal(record(), to: inboxKey.publicKey)
         #expect(sealed.range(of: Data(Self.marker.utf8)) == nil)
@@ -45,7 +69,7 @@ struct CaptureInboxTests {
         let capture = record()
         let sealed = try CaptureSealer.seal(capture, to: inboxKey.publicKey)
         #expect(throws: (any Error).self) {
-            try CaptureSealer.open(sealed, id: capture.id, with: Curve25519.KeyAgreement.PrivateKey())
+            try CaptureSealer.open(sealed, id: capture.id, with: CaptureInboxKey.generate())
         }
     }
 

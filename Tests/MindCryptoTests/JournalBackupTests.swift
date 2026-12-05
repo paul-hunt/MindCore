@@ -13,7 +13,7 @@ struct JournalBackupTests {
 
     @Test func theWordsOrTheEpochOpenItAndNothingElse() throws {
         let contents = Data("Every entry, as records.".utf8)
-        let file = try JournalBackup.seal(contents, recordCount: 7, recoveryPublicKey: secret.keyAgreementPublicKey, epoch: epoch, accountID: UUID())
+        let file = try JournalBackup.seal(contents, recordCount: 7, recoveryPublicKey: secret.envelopePublicKey, epoch: epoch, accountID: UUID())
         #expect(file.range(of: contents) == nil)
 
         let backup = try JournalBackup(file)
@@ -29,7 +29,7 @@ struct JournalBackupTests {
 
     @Test func largeContentsSpanChunksAndAnyChangeIsCaught() throws {
         let contents = Data((0..<(2_500_000)).map { UInt8($0 % 251) })
-        let file = try JournalBackup.seal(contents, recordCount: 1, recoveryPublicKey: secret.keyAgreementPublicKey)
+        let file = try JournalBackup.seal(contents, recordCount: 1, recoveryPublicKey: secret.envelopePublicKey)
         #expect(try JournalBackup(file).open(with: secret) == contents)
 
         // A flipped byte anywhere in the contents.
@@ -44,12 +44,35 @@ struct JournalBackupTests {
         // Not a backup at all, or from a newer version.
         #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(Data("hello".utf8)) }
         var newer = file
-        newer[8] = 2
+        newer[8] = 3
         #expect(throws: MindCryptoError.unsupportedBackupVersion) { try JournalBackup(newer) }
     }
 
+    @Test func versionOneBackupsToTheOlderP256KeyStillOpen() throws {
+        let contents = Data("Made before X-Wing.".utf8)
+        let file = try JournalBackup.seal(contents, recordCount: 1, recoveryPublicKey: secret.keyAgreementPublicKey,
+                                          epoch: nil, accountID: nil, createdAt: .now, version: 1)
+        #expect(file[8] == 1)
+        #expect(try JournalBackup(file).open(with: RecoverySecret(words: secret.words)) == contents)
+        #expect(throws: MindCryptoError.wrongRecoverySecret) { try JournalBackup(file).open(with: RecoverySecret.generate()) }
+    }
+
+    @Test func newBackupsAreXWingAndRefuseTheOlderKey() throws {
+        let file = try JournalBackup.seal(Data("x".utf8), recordCount: 1, recoveryPublicKey: secret.envelopePublicKey)
+        #expect(file[8] == 2)
+        guard case .recovery(let publicKey, let encapsulatedKey, _)? = try JournalBackup(file).header.recipients.first else {
+            Issue.record("No recovery recipient")
+            return
+        }
+        #expect(publicKey.count == PostQuantumKEM.publicKeySize)
+        #expect(encapsulatedKey.count == PostQuantumKEM.encapsulatedKeySize)
+        #expect(throws: MindCryptoError.legacyRecoveryKey) {
+            try JournalBackup.seal(Data(), recordCount: 0, recoveryPublicKey: secret.keyAgreementPublicKey)
+        }
+    }
+
     @Test func anEmptyJournalStillMakesABackup() throws {
-        let file = try JournalBackup.seal(Data(), recordCount: 0, recoveryPublicKey: secret.keyAgreementPublicKey)
+        let file = try JournalBackup.seal(Data(), recordCount: 0, recoveryPublicKey: secret.envelopePublicKey)
         #expect(try JournalBackup(file).open(with: secret).isEmpty)
     }
 }
