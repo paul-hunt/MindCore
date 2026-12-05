@@ -37,7 +37,7 @@ public struct DeviceIdentity: Sendable {
         )
     }
 
-    /// Signs device-list entries and compaction records.
+    /// Signs device-list entries, compaction records and checkpoints.
     public var hybridSigningKey: HybridSigningKey {
         HybridSigningKey(classical: signingKey, postQuantum: postQuantumSigningKey)
     }
