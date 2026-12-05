@@ -114,6 +114,24 @@ struct MindAPIClientTests {
         #expect(request.url?.absoluteString == "https://api.millimind.online/v1/account")
         #expect(request.httpMethod == "DELETE")
         #expect(Self.header(request, "Authorization") == "Bearer access-1")
+        #expect(request.httpBody == nil)
+    }
+
+    /// With a fresh Sign in with Apple code, the service revokes milliMind's
+    /// authorization too, and says how it went.
+    @Test func deletingWithAnAppleCodeSendsItAndReportsTheRevocation() async throws {
+        let store = MemoryCredentialStore(session())
+        let transport = FakeTransport { _, _ in (200, #"{"appleAuthorization":"revoked"}"#, [:]) }
+        let api = client(transport, store: store)
+        let revocation = try await api.deleteAccount(appleAuthorizationCode: "c1.0.abc")
+        #expect(revocation == .revoked)
+        #expect(store.session == nil)
+        let request = try #require(await transport.requests.first)
+        #expect(request.httpMethod == "DELETE")
+        #expect(Self.json(request) as? [String: String] == ["appleAuthorizationCode": "c1.0.abc"])
+
+        let other = FakeTransport { _, _ in (200, #"{"appleAuthorization":"something_new"}"#, [:]) }
+        #expect(try await client(other, store: MemoryCredentialStore(session())).deleteAccount(appleAuthorizationCode: "c2") == nil)
     }
 
     /// The reply was lost and it's sent again: already gone counts as done,
@@ -313,6 +331,47 @@ struct MindAPIClientTests {
         #expect(await sleeps.values == [2])
     }
 
+    /// A rate limit with a long wait isn't retried: it's passed on, and calls
+    /// in the same group wait without the network until it's over. Other
+    /// groups carry on.
+    @Test func aLongRateLimitPausesItsGroupUntilRetryAfter() async throws {
+        let clock = TestClock(now)
+        let transport = FakeTransport { request, _ in
+            request.url!.path() == "/v1/sync/heads" && clock.date < now.addingTimeInterval(300)
+                ? (429, #"{"error":"rate_limited"}"#, ["Retry-After": "300"])
+                : request.url!.path() == "/v1/sync/heads" ? (200, #"{"heads":[]}"#, [:])
+                : (200, #"{"heldUntil":1800000600000}"#, [:])
+        }
+        let sleeps = SleepLog()
+        let api = MindAPIClient(
+            credentials: MemoryCredentialStore(session(expiresIn: 3600)),
+            transport: transport,
+            retry: RetryPolicy(maxAttempts: 3, baseDelay: 0.5, maxDelay: 8) { await sleeps.add($0) },
+            now: { clock.date }
+        )
+        await #expect(throws: MindAPIError.rateLimited(retryAfter: 300)) { _ = try await api.heads() }
+        #expect(await transport.requests.count == 1)
+        #expect(await sleeps.values.isEmpty)
+
+        clock.date = now.addingTimeInterval(120)
+        await #expect(throws: MindAPIError.rateLimited(retryAfter: 180)) { _ = try await api.pull(after: 0) }
+        #expect(await transport.requests.count == 1)
+        // Jobs are another group.
+        _ = try await api.claimJob(key: Data(count: 32))
+        #expect(await transport.requests.count == 2)
+
+        clock.date = now.addingTimeInterval(301)
+        #expect(try await api.heads().isEmpty)
+        #expect(await transport.requests.count == 3)
+    }
+
+    @Test func aFullAccountIsItsOwnErrorAndNotRetried() async throws {
+        let transport = FakeTransport { _, _ in (507, #"{"error":"storage_full"}"#, [:]) }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        await #expect(throws: MindAPIError.storageFull) { _ = try await api.push([]) }
+        #expect(await transport.requests.count == 1)
+    }
+
     @Test func subscriptionRequiredIsItsOwnError() async throws {
         let transport = FakeTransport { _, _ in (402, #"{"error":"subscription_required"}"#, [:]) }
         let api = client(transport, store: MemoryCredentialStore(session()))
@@ -403,6 +462,21 @@ struct MindAPIClientTests {
         let entry = try #require(Self.json(append)["entry"] as? [String: Any])
         #expect(entry["timestamp"] as? Int64 == Int64((genesis.entry.timestamp.timeIntervalSince1970 * 1000).rounded()))
         #expect(entry["action"] as? String == "genesis")
+    }
+}
+
+/// A clock a test moves forward.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Date
+
+    init(_ date: Date) {
+        value = date
+    }
+
+    var date: Date {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
     }
 }
 

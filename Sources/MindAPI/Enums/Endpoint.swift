@@ -62,6 +62,20 @@ public enum Endpoint: Sendable, Hashable {
         }
     }
 
+    /// The server's rate-limit group for this call (design/RATE_LIMITS.md):
+    /// after a 429, calls in the same group wait until it says, others
+    /// carry on.
+    var rateLimitGroup: String {
+        switch self {
+        case .appleExchange, .refresh, .signOut: "auth"
+        case .deleteAccount: "account"
+        case .createPairingRequest, .pairingMessages, .postPairingMessage, .closePairingRequest: "relay"
+        case .claimJob, .completeJob, .releaseJob: "jobs"
+        case .deviceList, .appendDeviceListEntry, .keyEnvelopes, .postKeyEnvelopes, .keyHistory, .postKeyHistory, .push, .pull, .heads,
+             .compaction, .postCompaction, .entitlements, .reportTransaction, .recoveryEnvelope, .storeRecoveryEnvelope: "sync"
+        }
+    }
+
     public var path: String {
         switch self {
         case .appleExchange: "/v1/auth/apple/exchange"

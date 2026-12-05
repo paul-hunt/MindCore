@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
+import Foundation
+
 /// Errors raised by MindAPI.
 public enum MindAPIError: Error, Sendable, Equatable {
     /// The base URL is not HTTPS or its host is not on the allowlist.
@@ -17,6 +19,13 @@ public enum MindAPIError: Error, Sendable, Equatable {
     case network
     /// The call needs an active subscription (HTTP 402).
     case subscriptionRequired
+    /// The service asked this device to slow down (HTTP 429). `retryAfter`
+    /// is how many seconds until it may call again, when the server said.
+    /// Calls of the same kind fail at once with this until then.
+    case rateLimited(retryAfter: TimeInterval?)
+    /// The account's sync storage is full (HTTP 507 `storage_full`): nothing
+    /// new is stored until there is room. What's stored can still be read.
+    case storageFull
     /// The server refused the call. `code` is its `{"error": code}`.
     case server(status: Int, code: String)
     /// The response wasn't what this endpoint returns.

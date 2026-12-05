@@ -19,6 +19,11 @@ import MindSync
 ///   retried after network failures, 5xx and 429, with jittered backoff.
 ///   Every POST carries an `Idempotency-Key` that stays the same across its
 ///   retries.
+/// - **Rate limits and quotas.** A 429 whose `Retry-After` is longer than
+///   the retry ceiling isn't retried: it throws `.rateLimited`, and calls in
+///   the same group (`Endpoint.rateLimitGroup`) fail at once, without the
+///   network, until then. A full account throws `.storageFull` (never
+///   retried).
 /// - **Allowlist.** Requests are built only from `Endpoint` against
 ///   `APIConfiguration`, and the transport checks the host again.
 public actor MindAPIClient {
@@ -34,6 +39,12 @@ public actor MindAPIClient {
     private var session: APISession?
     private var hasLoaded = false
     private var renewal: Task<APISession, any Error>?
+    /// Rate-limit groups the server asked to wait, and until when.
+    private var pausedUntil: [String: Date] = [:]
+    /// How long to wait after a 429 that didn't say.
+    static let defaultRateLimitPause: TimeInterval = 60
+    /// The longest wait taken from a `Retry-After` (the server's windows are 10 minutes).
+    static let maxRateLimitPause: TimeInterval = 15 * 60
 
     public init(
         configuration: APIConfiguration = .production,
@@ -103,13 +114,26 @@ public actor MindAPIClient {
     /// (the device list, envelopes, key envelopes, the recovery envelope,
     /// every device's sessions), then forgets the session here. A retry
     /// after a lost reply finds it already gone, which counts as done.
-    public func deleteAccount() async throws {
+    ///
+    /// - Parameter appleAuthorizationCode: a fresh Sign in with Apple
+    ///   authorization code (`ASAuthorizationAppleIDCredential
+    ///   .authorizationCode`, as UTF-8 text). With it, the service also
+    ///   revokes milliMind's Sign in with Apple authorization once the
+    ///   account is gone; it keeps neither the code nor Apple's tokens.
+    /// - Returns: how revocation went, or nil if the service didn't say
+    ///   (an older server, or the account was already gone).
+    @discardableResult
+    public func deleteAccount(appleAuthorizationCode: String? = nil) async throws -> AppleAuthorizationRevocation? {
+        let body = try appleAuthorizationCode.map { try JSONEncoder.mindAPI.encode(["appleAuthorizationCode": $0]) }
+        let data: Data
         do {
-            _ = try await send(.deleteAccount, body: nil, authorized: true)
+            (data, _) = try await send(.deleteAccount, body: body, authorized: true)
         } catch MindAPIError.sessionEnded(reason: "account_deleted") {
-            return
+            return nil
         }
         try endSession()
+        let reply = try? JSONDecoder.mindAPI.decode([String: String].self, from: data)
+        return reply?["appleAuthorization"].flatMap(AppleAuthorizationRevocation.init(rawValue:))
     }
 
     // MARK: - Device list (§5.4)
@@ -285,6 +309,12 @@ public actor MindAPIClient {
     private func send(_ endpoint: Endpoint, body: Data?, authorized: Bool) async throws -> (Data, HTTPURLResponse) {
         // One key for every attempt of this call, so a retry is recognised.
         let idempotencyKey = endpoint.method == .post ? UUID().uuidString.lowercased() : nil
+        // The server asked calls like this one to wait (sign-out never waits).
+        if endpoint != .signOut, let until = pausedUntil[endpoint.rateLimitGroup] {
+            let remaining = until.timeIntervalSince(now())
+            if remaining > 0 { throw MindAPIError.rateLimited(retryAfter: remaining.rounded(.up)) }
+            pausedUntil[endpoint.rateLimitGroup] = nil
+        }
         var attempt = 0
         var renewedAfterRefusal = false
 
@@ -346,7 +376,22 @@ public actor MindAPIClient {
                 attempt -= 1
             case 402:
                 throw MindAPIError.subscriptionRequired
-            case 429, 500...599:
+            case 507 where code == "storage_full":
+                throw MindAPIError.storageFull
+            case 429:
+                // A short wait is retried like a 5xx; a longer one is passed
+                // on, and calls in its group wait until it's over.
+                let retryAfter = Self.retryAfter(response)
+                if endpoint.isRetrySafe, attempt < retry.maxAttempts, (retryAfter ?? 0) <= retry.maxDelay {
+                    try await retry.sleep(retry.delay(after: attempt, retryAfter: retryAfter))
+                    continue
+                }
+                // Other 429s are caps, not windows (too many open pairing requests).
+                guard code == "rate_limited" else { throw MindAPIError.server(status: status, code: code) }
+                let pause = min(max(retryAfter ?? Self.defaultRateLimitPause, 1), Self.maxRateLimitPause)
+                pausedUntil[endpoint.rateLimitGroup] = now().addingTimeInterval(pause)
+                throw MindAPIError.rateLimited(retryAfter: retryAfter.map { min(max($0, 0), Self.maxRateLimitPause) })
+            case 500...599:
                 guard endpoint.isRetrySafe, attempt < retry.maxAttempts, status != 501 else {
                     throw MindAPIError.server(status: status, code: code)
                 }
