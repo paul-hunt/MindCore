@@ -6,7 +6,7 @@ import MindCrypto
 import Testing
 @testable import MindSync
 
-/// Signed checkpoints and what they prove (PROJECT.md §6.3).
+/// Signed checkpoints and what they prove (SECURITY_DESIGN.md §8).
 struct CheckpointRecordTests {
     let accountID = UUID()
     let phone: DeviceIdentity

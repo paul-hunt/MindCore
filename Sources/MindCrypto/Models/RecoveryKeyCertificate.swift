@@ -5,8 +5,8 @@ import CryptoKit
 import Foundation
 
 /// The X-Wing recovery public key, signed by the recovery signing key whose
-/// public halves are in the device list's genesis entry (PROJECT.md §5.7,
-/// design/POST_QUANTUM.md).
+/// public halves are in the device list's genesis entry (SECURITY_DESIGN.md §6.3,
+/// §9.2).
 ///
 /// With it, any trusted device can lock a new epoch to the recovery secret
 /// after a rotation, without knowing the secret, and a substituted key is

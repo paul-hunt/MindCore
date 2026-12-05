@@ -6,7 +6,7 @@ import Foundation
 import Testing
 @testable import MindCrypto
 
-/// Encrypted backups (PROJECT.md §10).
+/// Encrypted backups (SECURITY_DESIGN.md §10.1).
 struct JournalBackupTests {
     let secret = RecoverySecret.generate()
     let epoch = KeyEpoch.generate(number: 3)

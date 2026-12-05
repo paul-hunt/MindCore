@@ -5,10 +5,10 @@ import CryptoKit
 import Foundation
 
 /// An epoch's root and Session keys wrapped to one device's envelope key
-/// (PROJECT.md §5.2, §5.5 step 5).
+/// (SECURITY_DESIGN.md §2.4).
 ///
 /// Version 2: HPKE with X-Wing (`PostQuantumKEM`), so a recording of it
-/// can't be opened by a future quantum computer (design/POST_QUANTUM.md). The account, recipient device and epoch number are bound in
+/// can't be opened by a future quantum computer (SECURITY_DESIGN.md §9.1). The account, recipient device and epoch number are bound in
 /// as associated data, so an envelope can't be passed off as another's.
 ///
 /// An envelope says nothing about who made it. The recipient trusts the keys

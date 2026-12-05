@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 The milliMind Authors
 #
-# Enforces MindCore's open-source boundary (PROJECT.md §5.9). Run in CI and before release.
+# Enforces MindCore's open-source boundary (SECURITY_DESIGN.md, Modules). Run in CI and before release.
 #   1. No third-party package dependencies.
 #   2. Only Apple frameworks and MindCore's own modules are imported.
 #   3. Only MindAPI may use networking APIs.

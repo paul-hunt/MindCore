@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// The server-visible header of a sync envelope (PROJECT.md §6.2).
+/// The server-visible header of a sync envelope (SECURITY_DESIGN.md §3.1).
 ///
 /// Everything else (record ID, type, timestamps, tombstone state) lives inside
 /// the ciphertext. All header fields are bound to the ciphertext as AEAD

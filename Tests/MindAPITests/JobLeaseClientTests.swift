@@ -5,7 +5,7 @@ import Foundation
 import Testing
 @testable import MindAPI
 
-/// The job-lease calls (PROJECT.md §6.5, §7.4): what goes to the server, and
+/// The job-lease calls (SECURITY_DESIGN.md §11): what goes to the server, and
 /// how its three answers read.
 struct JobLeaseClientTests {
     let base = MindAPIClientTests()

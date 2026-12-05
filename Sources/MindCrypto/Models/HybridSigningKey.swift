@@ -4,7 +4,7 @@
 import Foundation
 
 /// A P-256 ECDSA key and an ML-DSA-65 key that sign together
-/// (design/POST_QUANTUM.md): for the device list, the recovery certificate
+/// (SECURITY_DESIGN.md §2.1, §9.2): for the device list, the recovery certificate
 /// and compaction records, where a forgery would let someone into the
 /// account. See `HybridPublicKey` for the signature format.
 public struct HybridSigningKey: Sendable {

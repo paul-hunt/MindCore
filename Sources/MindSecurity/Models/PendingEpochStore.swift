@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 import MindCrypto
 
-/// Holds a new epoch while a rotation is published (PROJECT.md §5.2): the
+/// Holds a new epoch while a rotation is published (SECURITY_DESIGN.md §4.6): the
 /// `rotateEpoch` entry commits to it, so every later step must use the same
 /// keys, even after the app was stopped part-way. Background tier, this
 /// device only, removed when the rotation is complete.

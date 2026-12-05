@@ -6,7 +6,7 @@ import Foundation
 @testable import MindCrypto
 import Testing
 
-/// Sessions between devices under the epoch Session key (design/SESSION_SYNC.md).
+/// Sessions between devices under the epoch Session key (SECURITY_DESIGN.md §2.8).
 struct SessionRecordKeyTests {
     let text = Data("How did it go? Better than last time.".utf8)
     let account = UUID()

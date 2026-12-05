@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 
 /// A device's ID and public keys: everything about a device that may appear
-/// in the clear (PROJECT.md §5.4, design/POST_QUANTUM.md).
+/// in the clear (SECURITY_DESIGN.md §2.1, §4).
 public struct DevicePublicKeys: Sendable, Hashable, Codable {
     public let deviceID: UUID
     /// Compressed P-256 ECDSA public key (33 bytes): record envelopes, and

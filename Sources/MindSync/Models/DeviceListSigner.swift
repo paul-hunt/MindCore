@@ -5,7 +5,7 @@ import Foundation
 import MindCrypto
 
 /// Who signs a new device-list entry: an authorized device, or the recovery
-/// signing key (PROJECT.md §5.7) when no trusted device remains.
+/// signing key (SECURITY_DESIGN.md §6) when no trusted device remains.
 public struct DeviceListSigner: Sendable {
     /// `nil` for the recovery key.
     public let deviceID: UUID?

@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// The single sync server the client may contact (PROJECT.md §5.9).
+/// The single sync server the client may contact (SECURITY_DESIGN.md §12.1).
 ///
 /// MindAPI is the only module allowed to perform networking, and it only
 /// builds requests for hosts on `allowedHosts` over HTTPS.

@@ -4,7 +4,7 @@
 import CryptoKit
 import Foundation
 
-/// Seals quick captures to the device's capture inbox key (PROJECT.md §2.4).
+/// Seals quick captures to the device's capture inbox key (SECURITY_DESIGN.md §10.3).
 ///
 /// Sealing needs only the inbox *public* key, so a locked app can write a
 /// capture but can never read one back, not even its own. Opening needs the

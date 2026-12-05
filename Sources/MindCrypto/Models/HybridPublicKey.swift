@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 
 /// The public half of a `HybridSigningKey`: a P-256 ECDSA key and an
-/// ML-DSA-65 key (design/POST_QUANTUM.md).
+/// ML-DSA-65 key (SECURITY_DESIGN.md §2.1, §9.2).
 ///
 /// A hybrid signature is the raw ECDSA signature (64 bytes) followed by the
 /// ML-DSA-65 one (3,309 bytes). It's valid only if **both** are, so forging

@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 
 /// A copy of this device's Session space key that only the 24-word
-/// recovery secret opens (PROJECT.md §9.4, §10), so encrypted backups can
+/// recovery secret opens (SECURITY_DESIGN.md §6.4, §10.1), so encrypted backups can
 /// carry sessions.
 ///
 /// It's made while Session space is open, the only time the key is read,

@@ -4,7 +4,7 @@
 import CryptoKit
 import Foundation
 
-/// The folder of sealed quick captures waiting to be imported (PROJECT.md §2.4).
+/// The folder of sealed quick captures waiting to be imported (SECURITY_DESIGN.md §10.3).
 ///
 /// One file per capture, named by its random ID. Writing replaces the file for
 /// that ID (autosave reseals the whole capture), so at most one sealed copy of

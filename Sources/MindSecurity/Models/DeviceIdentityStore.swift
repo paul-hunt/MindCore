@@ -4,13 +4,13 @@
 import Foundation
 import MindCrypto
 
-/// Keeps this device's identity keys in the keychain (PROJECT.md §5.2, §5.6).
+/// Keeps this device's identity keys in the keychain (SECURITY_DESIGN.md §2.1, §2.7).
 ///
 /// Stored form: version (2) · length-prefixed signing key · key-agreement
 /// key · ML-DSA signing key · X-Wing envelope key, each in
 /// `storedRepresentation` form. Version 1 had only the first two; such an
 /// identity gets the post-quantum keys added the next time it's loaded
-/// (design/POST_QUANTUM.md).
+/// (SECURITY_DESIGN.md §9).
 public struct DeviceIdentityStore: Sendable {
     static let version: UInt8 = 2
     static let firstVersion: UInt8 = 1

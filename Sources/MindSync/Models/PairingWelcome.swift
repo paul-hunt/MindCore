@@ -6,7 +6,7 @@ import MindCrypto
 
 /// The trusted device's answer once the user approved: the device-list head
 /// that includes the new device, and the current epoch wrapped to it
-/// (§5.5 step 5).
+/// (SECURITY_DESIGN.md §5.3).
 public struct PairingWelcome: Sendable, Hashable, Codable {
     public let accountID: UUID
     public let head: DeviceListHead

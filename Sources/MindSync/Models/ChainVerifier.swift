@@ -4,7 +4,7 @@
 import Foundation
 import MindCrypto
 
-/// Checks envelopes against their author's hash chain (PROJECT.md §6.3).
+/// Checks envelopes against their author's hash chain (SECURITY_DESIGN.md §7.3).
 ///
 /// Signature and device-list authorization checks happen separately and must
 /// pass before an accepted envelope is applied.

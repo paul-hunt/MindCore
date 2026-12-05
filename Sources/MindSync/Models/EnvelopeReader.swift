@@ -4,7 +4,7 @@
 import Foundation
 import MindCrypto
 
-/// Reads incoming sync envelopes (PROJECT.md §6.3), in this order: the author
+/// Reads incoming sync envelopes (SECURITY_DESIGN.md §7.2), in this order: the author
 /// is in this device's own verified device list (or was, up to its revocation
 /// cutoff); the signature is the author's; the envelope continues the author's
 /// hash chain; the epoch is in the list and this device's key for it matches

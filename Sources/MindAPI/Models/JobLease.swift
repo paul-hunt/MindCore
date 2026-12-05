@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// A lease on an inference job (PROJECT.md §6.5, §7.4): while it lasts, no
+/// A lease on an inference job (SECURITY_DESIGN.md §11): while it lasts, no
 /// other device is given the job. `fencingToken` comes from the account's
 /// counter, so a lease granted later, for any job, always has a larger one;
 /// a result carries its token, and devices keep the result with the larger.

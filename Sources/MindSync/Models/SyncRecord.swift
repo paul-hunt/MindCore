@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// What's inside a sync envelope's ciphertext (PROJECT.md §6.2): the record's
+/// What's inside a sync envelope's ciphertext (SECURITY_DESIGN.md §3.4, §7.1): the record's
 /// identity and type, which the server never sees, and its payload.
 ///
 /// The payload's format belongs to the record type and its schema version;
@@ -14,7 +14,7 @@ public struct SyncRecord: Sendable, Hashable, Codable {
     public let recordID: UUID
     public let schemaVersion: UInt16
     /// The device-list head the author had verified when it wrote this, so
-    /// a record under a superseded epoch can be recognised (§5.2).
+    /// a record under a superseded epoch can be recognised (SECURITY_DESIGN.md §7.2).
     public let deviceListHead: DeviceListHead
     public let payload: Data
 

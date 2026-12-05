@@ -4,7 +4,7 @@
 import Foundation
 import MindCrypto
 
-/// Writes sync envelopes (PROJECT.md §6.2): pads and encrypts the record under
+/// Writes sync envelopes (SECURITY_DESIGN.md §7.1): pads and encrypts the record under
 /// the epoch's journal-records key with the header bound in, then signs header
 /// and ciphertext with the device's signing key (encrypt-then-sign), chained to
 /// the device's previous envelope.

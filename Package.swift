@@ -14,7 +14,7 @@ import PackageDescription
 let package = Package(
     name: "MindCore",
     platforms: [
-        // Provisional; see PROJECT.md §14 (minimum OS versions TBD).
+        // CryptoKit's X-Wing and ML-DSA need iOS and macOS 26 (SECURITY_DESIGN.md §9).
         .iOS(.v26),
         .macOS(.v26),
     ],

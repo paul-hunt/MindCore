@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 
 /// Encrypts and decrypts envelope payloads with AES-GCM, binding the header and
-/// account ID as associated data and padding the plaintext (PROJECT.md §5.2, §6.2).
+/// account ID as associated data and padding the plaintext (SECURITY_DESIGN.md §3).
 public enum EnvelopeSealer {
     /// Pads and encrypts `plaintext`. Returns the combined nonce + ciphertext + tag.
     public static func seal(_ plaintext: Data, header: EnvelopeHeader, accountID: UUID, using key: SymmetricKey) throws -> Data {

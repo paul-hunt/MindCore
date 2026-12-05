@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 import Security
 
-/// A device's signing key (PROJECT.md §5.2): signs sync envelopes and
+/// A device's signing key (SECURITY_DESIGN.md §2.1): signs sync envelopes and
 /// device-list entries. P-256 ECDSA, in the Secure Enclave where available.
 public enum DeviceSigningKey: Sendable {
     case software(P256.Signing.PrivateKey)

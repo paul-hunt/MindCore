@@ -6,7 +6,7 @@ import Foundation
 import Testing
 @testable import MindCrypto
 
-/// Quick capture sealing and the inbox folder (PROJECT.md §2.4).
+/// Quick capture sealing and the inbox folder (SECURITY_DESIGN.md §10.3).
 struct CaptureInboxTests {
     static let marker = "zebracornflower"
 

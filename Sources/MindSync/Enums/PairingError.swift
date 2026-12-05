@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
-/// Why pairing stopped (PROJECT.md §5.5).
+/// Why pairing stopped (SECURITY_DESIGN.md §5).
 public enum PairingError: Error, Sendable, Equatable {
     /// The scanned code isn't a milliMind pairing code, or is from a newer version.
     case invalidCode

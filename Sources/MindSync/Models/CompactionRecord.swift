@@ -7,7 +7,7 @@ import MindCrypto
 /// A device's signed statement that the server may delete every envelope
 /// under an epoch older than `retireBelowEpoch` up to `throughServerSeq`,
 /// because the device has sealed everything in them again under a newer
-/// epoch (PROJECT.md §5.2 history re-encryption, §6.4 compaction).
+/// epoch (SECURITY_DESIGN.md §7.6).
 ///
 /// Deleting a prefix of an author's chain would leave devices that read from
 /// the start unable to link the rest, so the record carries an anchor for
@@ -27,7 +27,7 @@ public struct CompactionRecord: Sendable, Hashable, Codable {
     public let anchors: [SyncCheckpoint]
     /// Hybrid signature (ECDSA then ML-DSA-65, `HybridPublicKey`) by the
     /// signer's device keys: deleting history is as guarded as the device
-    /// list (design/POST_QUANTUM.md).
+    /// list (SECURITY_DESIGN.md §9.2).
     public let signature: Data
 
     static let label = Data("milliMind.v2.compaction".utf8)

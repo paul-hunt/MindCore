@@ -6,7 +6,7 @@ import MindCrypto
 import Testing
 @testable import MindSync
 
-/// Compaction after history re-encryption (PROJECT.md §5.2, §6.4).
+/// Compaction after history re-encryption (SECURITY_DESIGN.md §7.6).
 struct CompactionRecordTests {
     let accountID = UUID()
     let phone: DeviceIdentity

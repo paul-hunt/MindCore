@@ -7,7 +7,7 @@ import MindCrypto
 
 /// The encrypted, authenticated channel between two pairing devices, relayed
 /// by the server but readable and forgeable only with the QR code's secret
-/// (PROJECT.md §5.5 step 3).
+/// (SECURITY_DESIGN.md §5.2).
 ///
 /// The scanning device opens it with one HPKE message in PSK mode (RFC 9180:
 /// DHKEM(P-256), HKDF-SHA256, AES-256-GCM) to the displaying device's

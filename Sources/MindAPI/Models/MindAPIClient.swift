@@ -5,7 +5,7 @@ import Foundation
 import MindCrypto
 import MindSync
 
-/// The sync service client (PROJECT.md §6.1): the only code in milliMind that
+/// The sync service client (SECURITY_DESIGN.md §12): the only code in milliMind that
 /// talks to a server.
 ///
 /// - **Tokens.** Each call carries the access token, renewed a minute before
@@ -136,7 +136,7 @@ public actor MindAPIClient {
         return reply?["appleAuthorization"].flatMap(AppleAuthorizationRevocation.init(rawValue:))
     }
 
-    // MARK: - Device list (§5.4)
+    // MARK: - Device list
 
     public func deviceList(after seq: UInt64 = 0) async throws -> DeviceListPage {
         try await call(.deviceList(after: seq))
@@ -148,7 +148,7 @@ public actor MindAPIClient {
         try await call(.appendDeviceListEntry, body: ["entry": entry], key: "head")
     }
 
-    // MARK: - Pairing relay (§5.5)
+    // MARK: - Pairing relay
 
     public func createPairingRequest() async throws -> PairingTicket {
         try await call(.createPairingRequest)
@@ -169,7 +169,7 @@ public actor MindAPIClient {
         _ = try await send(.closePairingRequest(requestID: requestID), body: nil, authorized: true)
     }
 
-    // MARK: - Key envelopes (§5.2)
+    // MARK: - Key envelopes
 
     /// Epoch keys wrapped to this device. Check each against the epoch
     /// commitments in the verified device list before using it.
@@ -181,7 +181,7 @@ public actor MindAPIClient {
         let _: Int = try await call(.postKeyEnvelopes, body: ["envelopes": envelopes], key: "stored")
     }
 
-    /// Earlier epochs locked under newer ones, one per rotation (§5.2).
+    /// Earlier epochs locked under newer ones, one per rotation (SECURITY_DESIGN.md §2.4).
     /// Check every epoch inside against the verified device list.
     public func keyHistory() async throws -> [KeyHistoryEnvelope] {
         try await call(.keyHistory, key: "history")
@@ -191,7 +191,7 @@ public actor MindAPIClient {
         let _: Int = try await call(.postKeyHistory, body: ["history": history], key: "stored")
     }
 
-    // MARK: - Recovery envelope (§5.7)
+    // MARK: - Recovery envelope
 
     /// Stores the current epoch's keys wrapped under the recovery secret.
     /// Only a device in the account's list may; storing it again is fine.
@@ -209,7 +209,7 @@ public actor MindAPIClient {
         }
     }
 
-    // MARK: - Sync (§6.4)
+    // MARK: - Sync
 
     /// Pushes one batch, all or nothing. Pushing it again returns the same
     /// `serverSeq`s.
@@ -252,7 +252,7 @@ public actor MindAPIClient {
     }
 
     /// Asks the server to delete the envelopes a compaction covers
-    /// (§5.2, §6.4). The server checks the signature and the anchors against
+    /// (SECURITY_DESIGN.md §7.6). The server checks the signature and the anchors against
     /// what it holds; sending the same record again is fine.
     public func compact(_ record: CompactionRecord) async throws -> CompactionResult {
         try await call(.postCompaction, body: ["compaction": record], key: "result")
@@ -269,12 +269,12 @@ public actor MindAPIClient {
     }
 
     /// How much of the account's storage quota it uses, and how much a
-    /// compaction would free now (design/RATE_LIMITS.md). Counts only.
+    /// compaction would free now (SECURITY_DESIGN.md §12.5). Counts only.
     public func usage() async throws -> StorageUsage {
         try await call(.usage)
     }
 
-    // MARK: - Inference jobs (§6.5, §7.4)
+    // MARK: - Inference jobs
 
     /// Asks for the lease on a job, named by its `JobKey`. Claiming a job
     /// this device already holds renews the lease.
@@ -309,7 +309,7 @@ public actor MindAPIClient {
 
     /// Sends the App Store's signed transaction, and its renewal info when
     /// there is some, so the server can check the subscription with Apple's
-    /// signature rather than trusting the app (§11). Links the subscription to
+    /// signature rather than trusting the app. Links the subscription to
     /// this account.
     public func reportTransaction(_ signedTransaction: String, renewalInfo signedRenewalInfo: String?) async throws -> EntitlementStatus {
         var body = ["signedTransaction": signedTransaction]

@@ -6,7 +6,7 @@ import Foundation
 import LocalAuthentication
 import MindCrypto
 
-/// This device's copies of the account's epoch keys (PROJECT.md §5.2, §5.6).
+/// This device's copies of the account's epoch keys (SECURITY_DESIGN.md §2.2, §2.7).
 ///
 /// The root key is background tier, so sync can work while the device is
 /// locked. The Session key is always strict tier; on a device without a
@@ -57,7 +57,7 @@ public struct EpochKeyStore: Sendable {
     }
 
     /// Adds the passcode copy of an epoch's root key (with a milliMind
-    /// passcode, PROJECT.md §5.6), replacing any earlier one. `context` must
+    /// passcode, SECURITY_DESIGN.md §2.7), replacing any earlier one. `context` must
     /// carry the passcode as its application password.
     public func savePasscodeCopy(_ epoch: KeyEpoch, context: LAContext) throws {
         let account = KeyAccount.epochRootKey(epoch.number).passcodeCopy

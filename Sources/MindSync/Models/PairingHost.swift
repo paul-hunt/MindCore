@@ -6,7 +6,7 @@ import MindCrypto
 
 /// The device showing the pairing QR code. It accepts exactly one scanner:
 /// the secret is single-use, so a second first message is refused even if it
-/// is valid (PROJECT.md §5.5).
+/// is valid (SECURITY_DESIGN.md §5).
 public struct PairingHost: Sendable {
     public let invitation: PairingInvitation
     private let keyAgreementKey: DeviceKeyAgreementKey

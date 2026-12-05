@@ -5,7 +5,7 @@ import Foundation
 import LocalAuthentication
 import MindCrypto
 
-/// This device's Session space key in the keychain (PROJECT.md §9.4, §5.6).
+/// This device's Session space key in the keychain (SECURITY_DESIGN.md §2.5, §2.7).
 ///
 /// Always strict: only while the device is unlocked, never in backups or on
 /// another device. Adding it fails on a device without a passcode, so

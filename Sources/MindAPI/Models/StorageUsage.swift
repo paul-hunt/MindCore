@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// The account's sync storage (`GET /v1/sync/usage`; design/RATE_LIMITS.md):
+/// The account's sync storage (`GET /v1/sync/usage`; SECURITY_DESIGN.md §12.5):
 /// what its envelopes use, its quota, and what a compaction would free now
 /// (envelopes under epochs before the current one). Counts only: the server
 /// can't tell what any envelope holds.

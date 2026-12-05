@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 import MindCrypto
 
-/// A sync envelope as stored by the server (PROJECT.md §6.2).
+/// A sync envelope as stored by the server (SECURITY_DESIGN.md §3.1, §7).
 public struct SyncEnvelope: Sendable, Hashable, Codable {
     public let header: EnvelopeHeader
     /// Combined nonce + padded ciphertext + tag from `EnvelopeSealer`.

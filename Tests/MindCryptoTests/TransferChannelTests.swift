@@ -5,7 +5,7 @@ import Foundation
 import Testing
 @testable import MindCrypto
 
-/// Moving a journal straight between two devices (PROJECT.md §5.5.1): the
+/// Moving a journal straight between two devices (SECURITY_DESIGN.md §10.2): the
 /// code, and the channel only its holders can use.
 struct TransferChannelTests {
     @Test func theCodeRoundTripsThroughItsQRPayload() throws {

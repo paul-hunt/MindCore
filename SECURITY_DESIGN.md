@@ -134,7 +134,7 @@ The labels are in `MindCrypto/Enums/KeyDomain.swift`. Each is fixed once shipped
 | `checkpoints` | `milliMind.v1.checkpoints` | root | Not used in MindCore (reserved); checkpoint records travel under `journalRecords` |
 | `jobKeys` | `milliMind.v1.job-keys` | root | `JobKey` |
 | `keyHistory` | `milliMind.v1.key-history` | root | `KeyHistoryEnvelope` |
-| `sessionRecords` | `milliMind.v1.session-records` | Session | Not used in MindCore (reserved) |
+| `sessionRecords` | `milliMind.v1.session-records` | Session | `SessionRecordKey`: Session space records between devices (section 2.8) |
 | `keyCommitment` | `milliMind.v1.key-commitment` | root | `KeyEpoch.commitment` |
 | `backups` | `milliMind.v1.backups` | root | `JournalBackup` epoch recipient |
 
@@ -202,6 +202,17 @@ Where each key is kept, as MindSecurity stores it:
 | `epoch-pending.v1` | `PendingEpochStore` | Background; holds a new epoch until a rotation is fully published, then deleted |
 
 `KeyAccount.swift` also names items the app stores outside this package (the database key, device ID, capture inbox keys, the app-lock item, Strict Mode and passcode markers, the sync session and sync state). Its comments state their intended tiers; MindCore does not enforce them. The markers record whether a feature is on; deleting one cannot weaken a key, because the protection lives on the key items.
+
+### 2.8 Session records between devices
+
+`MindCrypto/Models/SessionRecordKey.swift`. Session space records travel between an account's devices sealed under the epoch Session key, not under a device's local Session space key.
+
+- Key: `KeyEpoch.key(for: .sessionRecords)`, derived from the epoch's Session key (section 2.3). It can be made only from a full epoch (from a key envelope or key history), never from a background load of the root key (`MindCryptoError.sessionKeyUnavailable`).
+- Each record: `0x01 ‖ AES-GCM combined box` (nonce, ciphertext, tag), AES-256-GCM with associated data `lp("milliMind.v1.session-record") ‖ 0x01 ‖ accountID ‖ BE32(epoch number) ‖ recordID`. A sealed session cannot be moved to another session, epoch or account.
+- The sealed bytes then travel as the payload of an ordinary sync record, inside an envelope under `journalRecords` (section 7). Sync therefore never needs the Session key and can run while the device is locked; the server sees one more envelope.
+- **Kept on a device** only sealed under that device's Session space key (`sealed(under:)`), with a record ID derived from `"milliMind.v1.session-record-key" ‖ accountID ‖ BE32(epoch number)`, so it is protected exactly as Session space is (section 2.5), and a kept key cannot be passed off as another epoch's or account's.
+
+When the app fetches the Session key, and when it opens and re-seals received sessions, is the app's decision; MindCore supplies only the key and the format.
 
 ## 3. Record encryption
 
@@ -787,6 +798,7 @@ Checked against MindCore's formats and the server's database schema. "Server" in
 | Recovery secret | No | Never sent; held on the device only during sync setup |
 | Compaction records | Yes | Signer, device-list head, retired epoch, `throughServerSeq` and chain anchors, in the clear |
 | Signed checkpoints | No | They are encrypted sync records |
+| Session space records | No | Sealed under the epoch Session key, then carried in ordinary envelopes (section 2.8) |
 | Pairing | Metadata only | Request IDs, which device posted, message count, sizes (not padded) and timing. Not the QR secret or contents |
 | Job leases | Metadata only | Opaque 32-byte job key, holding device, lease ID, fencing token, expiry, status and timing; whether two devices claimed the same key. Not the job's kind, period, inputs or result |
 | Subscription | Yes | Entitlement state and expiry, as verified from Apple's signed transactions |
@@ -820,13 +832,19 @@ The cryptographic design has **not** been independently audited (see `README.md`
 - **No certificate pinning.** MindAPI relies on the system's TLS trust store.
 - **Passcode guess limiting.** MindSecurity binds keys to an application password through the keychain. MindCore makes no claim about how many guesses the system allows.
 - **Session space needs a device passcode.** Its key is strict tier and cannot be stored without one.
-- **The app binary.** MindCore being open does not prove that a given app build contains this code.
+- **The app binary.** MindCore being open does not prove that a given app build contains this code. Each milliMind release records, in a release manifest published with the app's release tag, the MindCore commit it was built from and a SHA-256 of MindCore's tracked files, which anyone can recompute from a checkout of this repository at that commit:
+
+  ```sh
+  git ls-files -z | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256
+  ```
+
+  A match shows which published source the developer states was used; it is not proof. App Store builds are re-signed by Apple, and iOS builds are also thinned and encrypted, so a downloaded binary does not match the archived one byte for byte, and nobody else can rebuild the app to compare. On a Mac, the binary's LC_UUIDs (`dwarfdump --uuid`) should match the manifest's.
 
 ### Not yet built
 
 | Item | Status in the code |
 |---|---|
-| Separate keys for derived records, checkpoints and Session records in sync | **Not yet built.** The `derivedRecords`, `checkpoints` and `sessionRecords` domains are defined, but `EnvelopeAuthor` and `EnvelopeReader` seal and open every sync record under `journalRecords`. Nothing in MindCore uses the epoch Session key for synced records yet |
+| Separate keys for derived records and checkpoints in sync | **Not yet built.** The `derivedRecords` and `checkpoints` domains are defined, but `EnvelopeAuthor` and `EnvelopeReader` seal and open every sync record under `journalRecords`. Session records are the exception inside the envelope: their contents are first sealed under the epoch Session key (section 2.8) |
 | Large encrypted objects stored separately and split into fixed-size chunks | **Not yet built** for sync. The server caps envelope ciphertext at 1 MiB + 64 bytes. (Backups are chunked; section 10.1.) |
 | Server verification of the ML-DSA half of hybrid signatures | **Not yet built** |
 | An encrypted job descriptor on the server | **Not built, by design.** The claim carries only the job key, lease length and reopen token |
@@ -854,6 +872,7 @@ These strings are part of the formats. Changing one would make existing data unr
 | `milliMind.v2.recovery-xwing` | Recovery X-Wing seed | `RecoverySecret.swift` |
 | `milliMind.v1.recovery-key-agreement` | Legacy P-256 recovery key | `RecoverySecret.swift` |
 | `milliMind.v1.session-space` | Session space record key and associated data | `SessionSpaceKey.swift` |
+| `milliMind.v1.session-record`, `milliMind.v1.session-record-key` | Session record associated data; ID of the kept Session record key | `SessionRecordKey.swift` |
 | `milliMind.v2.session-space-backup`, `milliMind.v1.session-space-backup` | Session space key copy HPKE info | `WrappedSessionSpaceKey.swift` |
 | `MMBACKUP`, `milliMind backup v2`, `milliMind backup v1` | Backup magic and HPKE info | `JournalBackup.swift` |
 | `MMCI`, `milliMind capture inbox v2`, `milliMind capture inbox v1` | Capture file magic and HPKE info | `CaptureSealer.swift` |

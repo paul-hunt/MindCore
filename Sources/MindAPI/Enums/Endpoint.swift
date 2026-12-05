@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// Every endpoint the client may call (PROJECT.md §6.1). There are no others.
+/// Every endpoint the client may call (SECURITY_DESIGN.md §12). There are no others.
 public enum Endpoint: Sendable, Hashable {
     case appleExchange
     case refresh
@@ -67,7 +67,7 @@ public enum Endpoint: Sendable, Hashable {
         }
     }
 
-    /// The server's rate-limit group for this call (design/RATE_LIMITS.md):
+    /// The server's rate-limit group for this call (SECURITY_DESIGN.md §12.5):
     /// after a 429, calls in the same group wait until it says, others
     /// carry on.
     var rateLimitGroup: String {

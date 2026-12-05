@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 
 /// The key for Session space records on their way between the person's
-/// devices (PROJECT.md §5.2, §9.4; design/SESSION_SYNC.md): derived from an
+/// devices (SECURITY_DESIGN.md §2.8): derived from an
 /// epoch's Session key, which travels to every listed device in its key
 /// envelope (X-Wing) and is never derived from the root key.
 ///

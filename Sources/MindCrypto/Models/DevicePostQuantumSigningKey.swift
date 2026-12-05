@@ -4,7 +4,7 @@
 import CryptoKit
 import Foundation
 
-/// A device's ML-DSA-65 signing key (FIPS 204, design/POST_QUANTUM.md): the
+/// A device's ML-DSA-65 signing key (FIPS 204, SECURITY_DESIGN.md §2.1, §9.2): the
 /// post-quantum half of its hybrid signatures on device-list entries and
 /// compaction records. In the Secure Enclave where it can be.
 public enum DevicePostQuantumSigningKey: Sendable {

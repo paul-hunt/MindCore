@@ -1,0 +1,45 @@
+# MindCore CI: the package's tests and its open-source boundary check
+# (SECURITY_DESIGN.md, "Checking this document"). Uses no secrets.
+#
+# TODO when this repository is on GitHub: check that the runner image has
+# XCODE_VERSION (https://github.com/actions/runner-images). Actions are
+# pinned by commit SHA; update them deliberately.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  XCODE_VERSION: "27.2"
+
+jobs:
+  test:
+    name: swift test and boundary check
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+      - name: Toolchain
+        run: xcodebuild -version && swift --version
+      - name: Boundary check
+        run: Scripts/check-boundary.sh
+      - name: swift build
+        run: swift build
+      - name: swift test
+        run: swift test
+      - name: Sources hash
+        # The same SHA-256 a milliMind release manifest records as
+        # mindCore.sourcesSHA256 for a build from this commit.
+        run: git ls-files -z | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256

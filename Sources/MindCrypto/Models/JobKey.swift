@@ -5,7 +5,7 @@ import CryptoKit
 import Foundation
 
 /// The opaque name a device gives an inference job when it asks the sync
-/// service for a lease on it (PROJECT.md §6.5, §7.4; design/JOB_LEASES.md).
+/// service for a lease on it (SECURITY_DESIGN.md §11).
 ///
 /// It's an HMAC-SHA256 of the job's identity (its kind, period, inputs,
 /// prompt version) under the epoch's job-key key, so every device holding

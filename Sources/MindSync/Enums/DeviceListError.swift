@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
-/// Why a device list was rejected (PROJECT.md §5.4). Every case except
+/// Why a device list was rejected (SECURITY_DESIGN.md §4.3). Every case except
 /// `empty` is a security alert: show it, never auto-resolve it.
 public enum DeviceListError: Error, Sendable, Equatable {
     /// No entries at all.

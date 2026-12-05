@@ -5,8 +5,8 @@ import CryptoKit
 import Foundation
 import Security
 
-/// A device's key-agreement key (PROJECT.md §5.2): receives key envelopes
-/// and the first pairing message. P-256, in the Secure Enclave where available.
+/// A device's key-agreement key (SECURITY_DESIGN.md §2.1): receives the first pairing
+/// message. (Key envelopes go to the X-Wing envelope key.) P-256, in the Secure Enclave where available.
 public enum DeviceKeyAgreementKey: Sendable {
     case software(P256.KeyAgreement.PrivateKey)
     case secureEnclave(SecureEnclave.P256.KeyAgreement.PrivateKey)

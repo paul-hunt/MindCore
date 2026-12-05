@@ -4,7 +4,7 @@
 import CryptoKit
 import Foundation
 
-/// One key epoch: an independent random root key and Session key (PROJECT.md §5.2).
+/// One key epoch: an independent random root key and Session key (SECURITY_DESIGN.md §2.2).
 ///
 /// A new epoch is always generated from fresh randomness, never derived from a
 /// previous epoch, so holding epoch N reveals nothing about epoch N+1.
@@ -12,7 +12,7 @@ public struct KeyEpoch: Sendable {
     public let number: UInt32
     let rootKey: SymmetricKey
     /// Absent when loaded for background work: the Session key is strict
-    /// tier and only read after the person unlocks (§5.6).
+    /// tier and only read after the person unlocks (SECURITY_DESIGN.md §2.7).
     let sessionKey: SymmetricKey?
 
     /// Generates a new epoch from the system CSPRNG.
@@ -50,7 +50,7 @@ public struct KeyEpoch: Sendable {
     package var sessionKeyMaterial: Data? { sessionKey?.withUnsafeBytes { Data($0) } }
 
     /// Derives the content key for a domain. Session records use the Session key
-    /// (strict tier, §5.6); every other domain uses the root key (background tier).
+    /// (strict tier, SECURITY_DESIGN.md §2.7); every other domain uses the root key (background tier).
     public func key(for domain: KeyDomain) -> SymmetricKey {
         let input: SymmetricKey
         if domain == .sessionRecords {

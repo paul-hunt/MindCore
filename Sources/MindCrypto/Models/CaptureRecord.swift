@@ -4,7 +4,7 @@
 import Foundation
 
 /// One thought written with Quick Capture while milliMind was locked
-/// (PROJECT.md §2.4). Everything here, including the timestamps, is inside the
+/// (SECURITY_DESIGN.md §10.3). Everything here, including the timestamps, is inside the
 /// sealed file; only the file name (the capture's random ID) is visible on disk.
 public struct CaptureRecord: Codable, Sendable, Equatable, Identifiable {
     /// Becomes the entry's or draft's ID, so importing twice is harmless.
