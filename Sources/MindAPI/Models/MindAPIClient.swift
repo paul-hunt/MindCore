@@ -218,6 +218,35 @@ public actor MindAPIClient {
         }
     }
 
+    // MARK: - Inference jobs (§6.5, §7.4)
+
+    /// Asks for the lease on a job, named by its `JobKey`. Claiming a job
+    /// this device already holds renews the lease.
+    ///
+    /// - Parameters:
+    ///   - leaseSeconds: how long to hold it; the server keeps it within
+    ///     30 seconds and 15 minutes.
+    ///   - token: for a job reported completed whose result never arrived,
+    ///     that completion's token. The server grants a new lease only if it
+    ///     is still the job's last token.
+    public func claimJob(key: Data, leaseSeconds: Int = 300, reopenAfter token: UInt64? = nil) async throws -> JobClaim {
+        let body = JobClaimRequest(jobKey: key, leaseSeconds: max(leaseSeconds, 0), reopenAfterToken: token)
+        let (data, _) = try await send(.claimJob, body: try JSONEncoder.mindAPI.encode(body), authorized: true)
+        return try decode(JobClaim.self, from: data)
+    }
+
+    /// Marks the job done, before its result is published. Throws
+    /// `.server(status: 409, code: "lease_lost")` if another device took the
+    /// job since (the lease expired): then the result must not be published.
+    public func completeJob(_ lease: JobLease) async throws {
+        _ = try await send(.completeJob(id: lease.leaseID), body: try JSONEncoder.mindAPI.encode(["fencingToken": lease.fencingToken]), authorized: true)
+    }
+
+    /// Gives the lease up, so another device may take the job at once.
+    public func releaseJob(_ lease: JobLease) async throws {
+        _ = try await send(.releaseJob(id: lease.leaseID), body: try JSONEncoder.mindAPI.encode(["fencingToken": lease.fencingToken]), authorized: true)
+    }
+
     public func entitlements() async throws -> EntitlementStatus {
         try await call(.entitlements)
     }

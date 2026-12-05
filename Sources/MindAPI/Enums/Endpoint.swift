@@ -46,14 +46,16 @@ public enum Endpoint: Sendable, Hashable {
     /// Whether sending it twice can't repeat its effect, so it may be retried
     /// after a lost reply. GETs and DELETEs; pushes, device-list entries and
     /// key envelopes, compactions, the recovery envelope and App Store transactions, which
-    /// the server accepts again by content; pairing
+    /// the server accepts again by content; job claims (claiming a lease
+    /// this device holds renews it), completions and releases, which the
+    /// server accepts again for the same lease; pairing
     /// calls and the refresh, which carry an `Idempotency-Key` or are
     /// covered by the server's retry window. Not the Apple exchange: its
     /// nonce works once. Not sign-out: it's tried once, so signing out
     /// never waits on the network.
     public var isRetrySafe: Bool {
         switch self {
-        case .appleExchange, .signOut, .claimJob, .completeJob, .releaseJob:
+        case .appleExchange, .signOut:
             false
         default:
             true
