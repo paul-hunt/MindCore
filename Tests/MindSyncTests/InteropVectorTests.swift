@@ -24,12 +24,12 @@ struct InteropVectorTests {
         let newRecovery = HybridSigningKey(classical: try .generate(preferSecureEnclave: false), postQuantum: try .generate(preferSecureEnclave: false))
         let epoch1 = KeyEpoch.generate(number: 1)
 
-        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: a, recoverySigningKey: recovery.publicKey, epoch: epoch1, details: DeviceDetails(name: "Mac", model: "Mac"))
+        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: a, recoverySigningKey: recovery, epoch: epoch1, details: DeviceDetails(name: "Mac", model: "Mac"))
         let addB = try DeviceListAuthor.addDevice(b.publicKeys, details: DeviceDetails(name: "iPhone", model: "iPhone"), epoch: epoch1, to: genesis.list, signer: .device(a))
         let revokeB = try DeviceListAuthor.revokeDevice(b.deviceID, lastAcceptedDeviceSeq: 7, in: addB.list, signer: .device(a))
         let rotate = try DeviceListAuthor.rotateEpoch(to: .generate(number: 2), in: revokeB.list, signer: .device(a))
         let addC = try DeviceListAuthor.addDevice(c.publicKeys, details: nil, epoch: epoch1, to: rotate.list, signer: .recovery(recovery))
-        let rotateRecovery = try DeviceListAuthor.rotateRecovery(to: newRecovery.publicKey, in: addC.list, signer: .device(c))
+        let rotateRecovery = try DeviceListAuthor.rotateRecovery(to: newRecovery, in: addC.list, signer: .device(c))
         let entries = [genesis.entry, addB.entry, revokeB.entry, rotate.entry, addC.entry, rotateRecovery.entry]
 
         // Two envelopes in A's chain.

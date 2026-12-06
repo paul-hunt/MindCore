@@ -21,7 +21,7 @@ struct RecordDomainTests {
     init() throws {
         phone = try DeviceIdentity.generate(deviceID: UUID(), preferSecureEnclave: false)
         mac = try DeviceIdentity.generate(deviceID: UUID(), preferSecureEnclave: false)
-        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: phone, recoverySigningKey: RecoverySecret.generate().hybridSigningPublicKey, epoch: epoch)
+        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: phone, recoverySigningKey: RecoverySecret.generate().hybridSigningKey, epoch: epoch)
         list = try DeviceListAuthor.addDevice(mac.publicKeys, details: nil, epoch: epoch, to: genesis.list, signer: .device(phone)).list
     }
 

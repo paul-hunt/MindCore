@@ -29,7 +29,7 @@ public enum Pairing {
             throw PairingError.keyMismatch
         }
         guard hello.device.isWellFormed else { throw PairingError.keyMismatch }
-        guard epoch.number == list.currentEpoch, list.epochCommitments[epoch.number] == epoch.commitment else {
+        guard epoch.number == list.currentEpoch, list.confirms(epoch) else {
             throw PairingError.wrongEpochKeys
         }
         let (entry, updated) = try DeviceListAuthor.addDevice(hello.device, details: hello.details, epoch: epoch, to: list, signer: .device(identity), at: date)
@@ -59,7 +59,7 @@ public enum Pairing {
         } catch {
             throw PairingError.wrongEpochKeys
         }
-        guard let commitment = list.epochCommitments[epoch.number], commitment == epoch.commitment else {
+        guard list.confirms(epoch) else {
             throw PairingError.wrongEpochKeys
         }
         return (list, epoch)

@@ -12,8 +12,8 @@ import Foundation
 /// as associated data, so an envelope can't be passed off as another's.
 ///
 /// An envelope says nothing about who made it. The recipient trusts the keys
-/// inside only after checking `KeyEpoch.commitment` against the epoch's
-/// commitment in its own verified device list.
+/// inside only after checking `KeyEpoch.commitment` and `sessionKeyCommitment` against the epoch's
+/// commitments in its own verified device list (`VerifiedDeviceList.confirms`).
 public struct KeyEnvelope: Sendable, Hashable, Codable {
     public let accountID: UUID
     public let recipientDeviceID: UUID

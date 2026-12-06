@@ -12,6 +12,11 @@ public enum DeviceListError: Error, Sendable, Equatable {
     case brokenLink(seq: UInt64)
     /// An entry's signature doesn't verify.
     case badSignature(seq: UInt64)
+    /// An entry that introduces a recovery key (`genesis`, `rotateRecovery`)
+    /// has no signature by that key (SECURITY_DESIGN.md §4.4).
+    case missingRecoveryProof(seq: UInt64)
+    /// Its signature by the recovery key it introduces doesn't verify.
+    case badRecoveryProof(seq: UInt64)
     /// An entry is signed by a device that isn't authorized at that point.
     case unauthorizedSigner(seq: UInt64)
     /// An entry is missing fields its action needs, or breaks a rule (for

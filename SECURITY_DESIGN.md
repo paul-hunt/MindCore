@@ -75,10 +75,11 @@ Key epoch N (per account, random, shared by trusted devices)
 ├── root key (256-bit)  ── HKDF ──> journal-records, derived-records, device-list-details,
 │                                    checkpoints, job-keys, key-history, key-commitment, backups,
 │                                    large-objects
-└── Session key (256-bit) ── HKDF ──> session-records
+└── Session key (256-bit) ── HKDF ──> session-records, session-key-commitment
 
 Recovery secret (256-bit, written as 24 words)
-├── P-256 + ML-DSA-65 recovery signing key  ── signs the recovery certificate; may sign device-list entries
+├── P-256 + ML-DSA-65 recovery signing key  ── signs the recovery certificate and the entry that brings it into
+│                                              the device list; may sign device-list entries
 ├── X-Wing recovery key                     ── opens the recovery envelope, backups, Session space key copies
 └── P-256 recovery key-agreement key        ── opens version 1 backups and older Session space key copies only
 
@@ -115,13 +116,18 @@ A **hybrid signing key** (`HybridSigningKey.swift`, `HybridPublicKey.swift`) pai
 
 `KeyEpoch.generate(number:)` always draws fresh randomness. A new epoch is never derived from an earlier one, so holding epoch N reveals nothing about epoch N+1.
 
-**Epoch commitment.** `KeyEpoch.commitment` is `HMAC-SHA256(key: key(for: .keyCommitment), message: "milliMind.v1.epoch-commitment" ‖ BE32(number))`: 32 bytes. It is published in the signed device list (the genesis entry for epoch 1, a `rotateEpoch` entry after that). A device that receives epoch keys from any source checks them against this commitment before using them, so it can confirm it holds the right keys without the keys being revealed.
+**Epoch commitments.** Each epoch has two, one per key, both 32 bytes:
+
+- `KeyEpoch.commitment` = `HMAC-SHA256(key: key(for: .keyCommitment), message: "milliMind.v1.epoch-commitment" ‖ BE32(number))`, keyed from the root key;
+- `KeyEpoch.sessionKeyCommitment` = `HMAC-SHA256(key: key(for: .sessionKeyCommitment), message: "milliMind.v1.session-key-commitment" ‖ BE32(number))`, keyed from the Session key (`nil` for an epoch loaded without it).
+
+Both are published in the signed device list (`epochCommitment` and `sessionKeyCommitment` in the genesis entry for epoch 1, a `rotateEpoch` entry after that). A device that receives epoch keys from any source checks them with `VerifiedDeviceList.confirms(_:)` before using them: the root key always, and the Session key whenever the epoch has one, which every epoch opened from a key envelope, key history or recovery envelope does. So it can confirm it holds the right keys without the keys being revealed, and whoever hands over an epoch cannot pair the right root key with a Session key of their own choosing. (Before device-list version 3 only the root key was committed to.) An epoch loaded from this device's own keychain for background work has only the root key, and only that is checked.
 
 ### 2.3 HKDF domain separation
 
 `KeyEpoch.key(for:)` derives a 32-byte key per domain with HKDF-SHA256:
 
-- input key material: the root key, or the Session key for `sessionRecords`;
+- input key material: the root key, or the Session key for `sessionRecords` and `sessionKeyCommitment`;
 - salt: none;
 - info: the domain's UTF-8 label followed by `BE32(epoch number)`.
 
@@ -137,10 +143,11 @@ The labels are in `MindCrypto/Enums/KeyDomain.swift`. Each is fixed once shipped
 | `keyHistory` | `milliMind.v1.key-history` | root | `KeyHistoryEnvelope` |
 | `sessionRecords` | `milliMind.v1.session-records` | Session | `SessionRecordKey`: Session space records between devices (section 2.8) |
 | `keyCommitment` | `milliMind.v1.key-commitment` | root | `KeyEpoch.commitment` |
+| `sessionKeyCommitment` | `milliMind.v1.session-key-commitment` | Session | `KeyEpoch.sessionKeyCommitment` |
 | `backups` | `milliMind.v1.backups` | root | `JournalBackup` epoch recipient |
 | `largeObjects` | `milliMind.v1.large-objects` | root | `LargeObjectSealer`: records too large for an envelope (section 7.7) |
 
-An epoch loaded for background work holds only the root key (`KeyEpoch.init(number:rootKey:)`); asking it for `sessionRecords` is a programming error and stops the process.
+An epoch loaded for background work holds only the root key (`KeyEpoch.init(number:rootKey:)`); asking it for `sessionRecords` or `sessionKeyCommitment` is a programming error and stops the process (`KeyEpoch.sessionKeyCommitment` returns `nil` instead of asking).
 
 **Record keys.** Three domains seal sync records: `journalRecords`, `derivedRecords` and `checkpoints` (`RecordDomains.sealingDomains`, `MindSync/Models/RecordDomains.swift`). Every device holds all three, as they come from the same root key, so the separation doesn't keep anything from a device; it means no key opens another domain's records, and a record type's domain is checked when it is read (section 7.2). Records were sealed only under `journalRecords` before this was built; a device moves to the other two only once every device in its list opens them (section 7.1), and readers accept every type under `journalRecords` for good.
 
@@ -153,7 +160,7 @@ An epoch loaded for background work holds only the root key (`KeyEpoch.init(numb
 - associated data: `lp("milliMind key envelope v2") ‖ accountID ‖ recipientDeviceID ‖ BE32(epoch number)`;
 - stored form: `accountID`, `recipientDeviceID`, `epochNumber`, `encapsulatedKey` (1,120 bytes), `ciphertext` (84 bytes).
 
-Opening checks that the recipient is this device and that the epoch number inside matches the one outside. An envelope says nothing about who made it. The recipient trusts the keys only after checking `KeyEpoch.commitment` against its own verified device list. Envelopes are sealed only to devices in the sealing device's own verified list (`VerifiedDeviceList` is the only source of device keys; section 4).
+Opening checks that the recipient is this device and that the epoch number inside matches the one outside. An envelope says nothing about who made it. The recipient trusts the keys only after checking both commitments against its own verified device list (`VerifiedDeviceList.confirms`). Envelopes are sealed only to devices in the sealing device's own verified list (`VerifiedDeviceList` is the only source of device keys; section 4).
 
 **Key history envelope** (`MindCrypto/Models/KeyHistoryEnvelope.swift`). Published with each rotation, so a device added later, which receives only the current epoch, can still read older records:
 
@@ -161,7 +168,7 @@ Opening checks that the recipient is this device and that the epoch number insid
 - AES-256-GCM under `key(for: .keyHistory)` of the newer epoch, random 96-bit nonce;
 - associated data: `lp("milliMind key history v1") ‖ accountID ‖ BE32(epoch number)`.
 
-Each epoch recovered from a key history must be checked against its commitment in the verified device list before use; the envelope itself does not do this.
+Each epoch recovered from a key history must be checked against both its commitments in the verified device list before use; the envelope itself does not do this.
 
 ### 2.5 Session space key
 
@@ -286,42 +293,53 @@ The device list decides which devices belong to an account. It is an append-only
 
 `MindSync/Models/DeviceListEntry.swift`. Actions (`MindSync/Enums/DeviceListAction.swift`): `genesis`, `addDevice`, `revokeDevice`, `rotateEpoch`, `rotateRecovery`.
 
-Fields: `seq`, `prevEntryHash`, `action`, and, depending on the action, `subjectDeviceID`, the subject's four public keys, both halves of a recovery signing key, `epochNumber`, `epochCommitment`, `revokedAfterDeviceSeq`, then `signerDeviceID` (`nil` when the recovery key signs), `timestamp` (signed at millisecond precision), `encryptedDetails` and `signature` (hybrid, 3,373 bytes).
+Fields: `seq`, `prevEntryHash`, `action`, and, depending on the action, `subjectDeviceID`, the subject's four public keys, both halves of a recovery signing key, `epochNumber`, `epochCommitment`, `sessionKeyCommitment`, `revokedAfterDeviceSeq`, then `signerDeviceID` (`nil` when the recovery key signs), `timestamp` (signed at millisecond precision), `encryptedDetails`, `recoverySignature` (`genesis` and `rotateRecovery` only; hybrid) and `signature` (hybrid, 3,373 bytes).
 
-The signed content (`signedContent(accountID:)`) is every field except the signature, in a fixed encoding. Each optional field is a presence byte (`0` or `1`) followed by the value, so an absent field can never be confused with an empty one:
+This is version 3 of the format (December 2026). Version 2 had no `sessionKeyCommitment` or `recoverySignature` and signed under `milliMind.v2.device-list-entry`; it was used only in TestFlight, and those sync accounts were reset. A build that knows only version 2 ignores the new fields, finds every signature invalid under its own label, and refuses the list (`badSignature`) without changing anything.
+
+The signed content (`signedContent(accountID:)`) is every field except the two signatures, in a fixed encoding. Each optional field is a presence byte (`0` or `1`) followed by the value, so an absent field can never be confused with an empty one:
 
 ```
-lp("milliMind.v2.device-list-entry") ‖ accountID ‖ BE64(seq) ‖ lp(prevEntryHash) ‖ lp(action)
+lp("milliMind.v3.device-list-entry") ‖ accountID ‖ BE64(seq) ‖ lp(prevEntryHash) ‖ lp(action)
   ‖ opt(subjectDeviceID) ‖ opt(lp(subject signing key)) ‖ opt(lp(subject key-agreement key))
   ‖ opt(lp(subject ML-DSA key)) ‖ opt(lp(subject X-Wing key))
   ‖ opt(lp(recovery P-256 key)) ‖ opt(lp(recovery ML-DSA key))
-  ‖ opt(BE32(epochNumber)) ‖ opt(lp(epochCommitment)) ‖ opt(BE64(revokedAfterDeviceSeq))
-  ‖ opt(signerDeviceID) ‖ BE64(timestamp in ms) ‖ opt(lp(encryptedDetails))
+  ‖ opt(BE32(epochNumber)) ‖ opt(lp(epochCommitment)) ‖ opt(lp(sessionKeyCommitment))
+  ‖ opt(BE64(revokedAfterDeviceSeq)) ‖ opt(signerDeviceID) ‖ BE64(timestamp in ms) ‖ opt(lp(encryptedDetails))
 ```
 
 The account ID is bound in, so an entry cannot be replayed into another account's list.
+
+**Recovery proof.** `recoverySignature` is a hybrid signature by the recovery signing key the entry brings in (the genesis entry's, or the new one in `rotateRecovery`) over `recoveryProofContent(accountID:)`:
+
+```
+lp("milliMind.v3.device-list-recovery-proof") ‖ signed content
+```
+
+Its own label keeps it from being taken for the entry's main signature, or the other way round. It covers `prevEntryHash`, so it vouches for the whole list before the entry. The first device holds the words when it makes the genesis entry, and the device that replaces the secret holds the new words, so both can sign it; nobody without the words can.
 
 **Device details** (`MindSync/Models/DeviceDetails.swift`). A device's name and model appear only in `encryptedDetails`: `BE32(epoch number) ‖ AES-GCM combined box` over the padded JSON, under the epoch's `deviceListDetails` key, with associated data `lp("milliMind.v1.device-details") ‖ accountID ‖ deviceID ‖ BE32(epoch number)`.
 
 ### 4.2 Hash chain
 
-`hash(accountID:)` is SHA-256 of the signed content. The signature is left out, so re-encoding a valid ECDSA signature cannot make an entry look like a different one. Each entry's `prevEntryHash` is the previous entry's hash; the genesis entry's is 32 zero bytes. `DeviceListHead` (`seq`, `entryHash`) names a position.
+`hash(accountID:)` is SHA-256 of the signed content. The signatures are left out, so re-encoding a valid ECDSA signature cannot make an entry look like a different one. Each entry's `prevEntryHash` is the previous entry's hash; the genesis entry's is 32 zero bytes. `DeviceListHead` (`seq`, `entryHash`) names a position.
 
 ### 4.3 Verification rules
 
 `MindSync/Models/VerifiedDeviceList.swift` verifies a list entry by entry from the genesis entry. It is the only source of truth for which devices are trusted. Code that wraps keys to a device, or accepts its records, must look the device up here and never trust a server-supplied list, authorisation state or public key.
 
-**Genesis entry.** It must have `seq` 1, the zero `prevEntryHash` and action `genesis`; a complete, well-formed set of subject keys; `signerDeviceID` equal to the subject (self-signed); both recovery key halves, well formed; `epochNumber` 1 with a 32-byte commitment; no `revokedAfterDeviceSeq`; and a valid hybrid signature by the subject's keys.
+**Genesis entry.** It must have `seq` 1, the zero `prevEntryHash` and action `genesis`; a complete, well-formed set of subject keys; `signerDeviceID` equal to the subject (self-signed); both recovery key halves, well formed; `epochNumber` 1 with both 32-byte commitments; no `revokedAfterDeviceSeq`; a valid hybrid signature by the subject's keys; and a valid recovery proof by the recovery key it names (`missingRecoveryProof`, `badRecoveryProof`).
 
 **Every later entry** must have `seq` one more than the head and `prevEntryHash` equal to the head's hash. Then:
 
 - **Signer.** If `signerDeviceID` is set, that device must be trusted at this point (not revoked, not unknown). If it is `nil`, the current recovery signing key is the signer. Both halves of the hybrid signature must verify against the signer's keys.
 - **Pending rotation.** After a `revokeDevice`, only another `revokeDevice` or a `rotateEpoch` may follow (`DeviceListError.rotationRequired`).
+- **Extra fields.** Only `rotateRecovery` may carry a recovery proof after position 1, and only `rotateEpoch` a Session key commitment.
 - **`genesis`** is refused after position 1.
 - **`addDevice`**: a complete, well-formed set of subject keys; no recovery, epoch or revocation fields; a device ID never used before (trusted or revoked); and a P-256 signing key not used by any listed device, any revoked device or the recovery key.
 - **`revokeDevice`**: the subject is currently trusted; `revokedAfterDeviceSeq` is present (the last of its envelopes to accept); the subject signing key is absent or matches; no other key, recovery or epoch fields. The device moves to `revoked` and the list then requires a rotation.
-- **`rotateEpoch`**: `epochNumber` is exactly the current epoch plus one, with a 32-byte commitment, and no subject, key, recovery or revocation fields. The list records the epoch's commitment and the position where it began (`epochStartSeqs`).
-- **`rotateRecovery`**: both halves of a new recovery signing key, well formed, each different from the current one, and no other fields.
+- **`rotateEpoch`**: `epochNumber` is exactly the current epoch plus one, with both 32-byte commitments, and no subject, key, recovery or revocation fields. The list records the epoch's commitments and the position where it began (`epochStartSeqs`).
+- **`rotateRecovery`**: both halves of a new recovery signing key, well formed, each different from the current one, no other fields, and a valid recovery proof by the **new** key. The list records the position (`recoveryKeySeq`); until a `rotateEpoch` follows, `epochPredatesRecoveryKey` is true (section 6.5). The entry is signed by a trusted device or the old recovery key; the old key is not required to co-sign it (section 14).
 
 On any failure the list is unchanged and a `DeviceListError` is thrown (`MindSync/Enums/DeviceListError.swift`). Every case except `empty` is marked as a security alert, to be shown and never resolved automatically.
 
@@ -334,7 +352,9 @@ Each device pins the head it last verified. `VerifiedDeviceList.verify(_:account
 - `fork` if the entry at the pinned position has a different hash;
 - `rollback` if the list ends before the pinned position.
 
-A device that has no pin yet (a first verification) accepts the genesis entry it is given. Pairing anchors that first verification with the head received over the authenticated pairing channel (section 5). A recovering device can anchor it by comparing the list's recovery signing key with the one its words derive (`RecoverySecret.hybridSigningPublicKey`); that comparison is the caller's job.
+A device that has no pin yet (a first verification) accepts the genesis entry it is given. Pairing anchors that first verification with the head received over the authenticated pairing channel (section 5). A recovering device anchors it with its words: it compares the list's current recovery signing key with the one its words derive (`RecoverySecret.hybridSigningPublicKey`; that comparison is the caller's job). Comparing alone would not be enough, because the recovery public key is in the list for anyone to copy: a server could make its own genesis entry with its own device and epoch, name the person's recovery key, and seal its epoch to their recovery public key, and every check would pass. Verification therefore requires the recovery proof (section 4.1) on every entry that brings in a recovery key, so the current key in a verified list was put there by someone holding the words that derive it, along with every entry before it.
+
+What the words cannot rule out without state on the recovering device: a server can serve a genuine but **older** list, cut short, with the recovery envelope that went with it (from before a removal or a recovery-secret change). The recovering device then joins a past state of the account. Words replaced since no longer match, so this needs the words that were current at that point.
 
 ### 4.5 Making entries
 
@@ -345,14 +365,14 @@ A device that has no pin yet (a first verification) accepts the genesis entry it
 A revocation records `revokedAfterDeviceSeq`. Envelopes from the revoked device up to that position are still accepted; later ones are rejected (section 7.4). The list then refuses anything but further revocations or a `rotateEpoch`. A rotation:
 
 1. generates a fresh epoch (`KeyEpoch.generate`), held in `PendingEpochStore` until every later step is on the server;
-2. appends `rotateEpoch` with the new epoch's commitment;
+2. appends `rotateEpoch` with the new epoch's two commitments;
 3. seals a key envelope to each device in the returned verified list;
 4. seals a key history envelope holding all earlier epochs under the new epoch;
 5. seals a new recovery envelope to the certified recovery public key (section 6.3).
 
 A revoked device can no longer read anything sealed under the new epoch. It keeps whatever it downloaded before. Older envelopes remain readable to anyone who holds the old keys and a copy of the server's data, until they are compacted (section 7.6).
 
-**Server behaviour.** The server re-verifies each appended entry with the same rules as a port of `VerifiedDeviceList`, including both halves of each hybrid signature (section 9.2), and the sizes of the post-quantum keys. On each append it verifies the whole stored list again, both halves of every signature. Only the device named in a genesis entry may start a list. A second, different entry at an existing position is refused. The server keeps an advisory table of listed and revoked devices, which it uses to refuse revoked devices' tokens and to refuse sync calls from devices not in the list. Clients never trust that table.
+**Server behaviour.** The server re-verifies each appended entry with the same rules as a port of `VerifiedDeviceList`, including both halves of each hybrid signature and of each recovery proof (section 9.2), and the sizes of the post-quantum keys. On each append it verifies the whole stored list again, both halves of every signature. Only the device named in a genesis entry may start a list. A second, different entry at an existing position is refused. The server keeps an advisory table of listed and revoked devices, which it uses to refuse revoked devices' tokens and to refuse sync calls from devices not in the list. Clients never trust that table.
 
 ## 5. Pairing
 
@@ -471,7 +491,7 @@ The device holding the secret makes it when sync is turned on. `isValid(recovery
 - associated data: `lp("milliMind recovery envelope v1") ‖ accountID ‖ BE32(epoch number)`;
 - carries the certificate it was sealed to.
 
-The envelope says nothing about who made it. A recovering device trusts the keys only after checking `KeyEpoch.commitment` against the verified device list.
+The envelope says nothing about who made it. A recovering device trusts the keys only after checking both commitments against the verified device list, whose recovery key it has checked against its words (section 4.4).
 
 ### 6.4 What the words open
 
@@ -483,6 +503,18 @@ The envelope says nothing about who made it. A recovering device trusts the keys
 Anyone who holds the 24 words therefore holds the whole journal and control of the account's device list.
 
 **Server behaviour.** The server keeps one recovery envelope per account and never replaces it with one for an older epoch. It can be downloaded by any signed-in session on the account with an active subscription, because a recovering device is not yet in the device list. The server checks the field sizes but cannot open the envelope.
+
+### 6.5 Replacing the recovery secret
+
+When new words replace the old (for example because someone may have seen them), the app:
+
+1. appends `rotateRecovery` with the new recovery signing key, signed by a trusted device and proven by the new key (section 4.1);
+2. rotates to a new epoch, as after a removal (section 4.6), but with every device kept;
+3. seals the recovery envelope for the new epoch to a certificate from the new words.
+
+Step 2 matters because the old recovery envelope holds the epoch that was current, and a hostile server, or a copy of its storage, can keep it. Without a new epoch, the old words would still open everything written afterwards. With it, the old words open only epochs from before the change. `VerifiedDeviceList.epochPredatesRecoveryKey` is true from step 1 until step 2 is in the list, so if the app stops in between, the next sync on any trusted device makes the rotation. Until step 3 is done, the app asks for the new words once (as after a removal, when the recovery envelope cannot be moved).
+
+What stays open to the old words: epochs from before the change (through an old recovery envelope and their key history) until history re-encryption retires them (section 7.6), and backups made before the change, which are sealed to the old recovery key by design.
 
 ## 7. Sync envelopes and hash chains
 
@@ -631,12 +663,12 @@ Older formats are still read, but not written: version 1 backups and older Sessi
 
 A hybrid signature is valid only if both the ECDSA P-256 and the ML-DSA-65 halves verify (`HybridPublicKey.isValidSignature`). Used on:
 
-- device-list entries (`DeviceListEntry`, verified by `VerifiedDeviceList`);
+- device-list entries (`DeviceListEntry`, verified by `VerifiedDeviceList`), and their recovery proofs (section 4.1);
 - the recovery key certificate (`RecoveryKeyCertificate`);
 - compaction records (`CompactionRecord`);
 - checkpoint records (`CheckpointRecord`).
 
-**Server behaviour.** Where the server sees a hybrid signature and the signer's keys, it checks **both** halves and refuses if either fails: device-list entries (section 4) and compaction records (section 7.6). It uses the runtime's own WebCrypto ML-DSA-65 (pure ML-DSA with an empty context, as CryptoKit signs; Cloudflare's `webcrypto_modern_algorithms` compatibility flag), and refuses every signature if the runtime can't verify ML-DSA. Verification takes about 0.1 ms per signature. It checks the recovery certificate's size only, and never sees checkpoint records, which are encrypted. Devices check both halves of everything themselves, and the security rests on their check.
+**Server behaviour.** Where the server sees a hybrid signature and the signer's keys, it checks **both** halves and refuses if either fails: device-list entries and their recovery proofs (section 4) and compaction records (section 7.6). It uses the runtime's own WebCrypto ML-DSA-65 (pure ML-DSA with an empty context, as CryptoKit signs; Cloudflare's `webcrypto_modern_algorithms` compatibility flag), and refuses every signature if the runtime can't verify ML-DSA. Verification takes about 0.1 ms per signature. It checks the recovery certificate's size only, and never sees checkpoint records, which are encrypted. Devices check both halves of everything themselves, and the security rests on their check.
 
 ### 9.3 What stays classical, and why
 
@@ -846,7 +878,7 @@ The cryptographic design has **not** been independently audited (see `README.md`
 - **Server-side checks are partial.** The server verifies both halves of hybrid signatures on device-list entries and compaction records, but only the ECDSA signature of each envelope, the recovery certificate's size, and nothing of checkpoints, which it can't see. Devices verify everything.
 - **Separate record keys and older builds.** A build from before separate record keys can't open records under `derivedRecords` or `checkpoints` and stops syncing at the first one, as for any unreadable envelope. The transition rule (section 7.1) prevents this for every device listed when records are written, but not for a device on an older build that **joins later** (it must read history already sealed under the new keys), or one **taken back** to an older build after saying it opens them. Either must be updated before it can sync. Records sealed under `journalRecords` before the switch stay there until history re-encryption.
 - **Record keys separate domains, not devices.** Every device holds all record keys, as they derive from the same epoch root key. The separation means no key opens another domain's records, not that any device is kept from them.
-- **First verification.** A device verifying a device list with no pinned head trusts the genesis entry it is given, unless the caller anchors it (the pairing `welcome` head, or the recovery key from the words).
+- **First verification.** A device verifying a device list with no pinned head trusts the genesis entry it is given, unless the caller anchors it (the pairing `welcome` head, or the recovery key from the words, whose recovery proof shows the words made that list). A recovering device can still be shown a genuine but older list, cut short, with its matching recovery envelope (section 4.4).
 - **Pairing proof of possession.** The `hello` is not signed with the new device's keys; it is authenticated by the channel (section 5.4). The name and model shown for approval are what the new device claims.
 - **Forward secrecy.** The transfer channel's keys come only from the QR secret: someone who recorded the traffic and later obtained the code could decrypt it. The pairing channel's first message depends on the QR secret and the displaying device's long-term key-agreement key.
 - **Transfer code expiry** is reported by `TransferCode.isExpired`, but enforcing it is the caller's job, and the code itself carries no expiry time.
@@ -874,7 +906,8 @@ The cryptographic design has **not** been independently audited (see `README.md`
 | An encrypted job descriptor on the server | **Not built, by design.** The claim carries only the job key, lease length and reopen token |
 | Recovery secret written as grouped Base32 | **Not built.** Only the 24-word form exists |
 | A separate "key-history key" sent with pairing or inside the recovery envelope | **Not built.** Key envelopes and the recovery envelope carry the epoch root and Session keys only; earlier epochs come from key history envelopes under the current epoch's key-history key |
-| Revoking old recovery envelopes on a recovery-secret rotation | **Not built in MindCore.** `rotateRecovery` replaces the recovery signing key in the list; the server keeps one recovery envelope per account and replaces it when a new one is stored |
+| Revoking old recovery envelopes on a recovery-secret rotation | **Not possible against a hostile server**, which can keep a copy. Instead a new epoch follows the change (section 6.5), so an old envelope opens only epochs from before it; the honest server keeps one recovery envelope per account and replaces it when a new one is stored |
+| The old recovery key co-signing `rotateRecovery` | **Not built.** The new key must sign it (section 4.1), but a trusted device can replace the words without the old ones, so that someone who has lost them can still replace them. A trusted device can therefore change the recovery key on its own, as it can add or remove devices (one trusted device controls the account's membership) |
 | An encrypted audit record of pairing attempts | **Not in MindCore.** Any such record is an ordinary sync record written by the app |
 
 ## 15. Appendix: fixed labels and constants
@@ -884,7 +917,8 @@ These strings are part of the formats. Changing one would make existing data unr
 | Label | Use | File |
 |---|---|---|
 | `milliMind.v1.journal-records` … `milliMind.v1.large-objects` | HKDF info per key domain (section 2.3) | `MindCrypto/Enums/KeyDomain.swift` |
-| `milliMind.v1.epoch-commitment` | Epoch commitment message | `KeyEpoch.swift` |
+| `milliMind.v1.epoch-commitment` | Epoch (root key) commitment message | `KeyEpoch.swift` |
+| `milliMind.v1.session-key-commitment` | Session key commitment message (and its HKDF info, section 2.3) | `KeyEpoch.swift` |
 | `milliMind.v1.envelope` | Envelope header associated data | `EnvelopeHeader.swift` |
 | `milliMind.v1.derived-records`, `milliMind.v1.checkpoints` | Also appended, length-prefixed, to the envelope associated data under those keys | `EnvelopeSealer.swift` |
 | `milliMind key envelope v2` | Key envelope HPKE info and associated data | `KeyEnvelope.swift` |
@@ -907,7 +941,8 @@ These strings are part of the formats. Changing one would make existing data unr
 | `milliMind pairing v1` | Pairing HPKE info | `PairingChannel.swift` |
 | `milliMind pairing channel v1` | Pairing HPKE export context | `PairingChannel.swift` |
 | `milliMind pairing scanner-to-displayer`, `milliMind pairing displayer-to-scanner` | Pairing direction keys | `PairingChannel.swift` |
-| `milliMind.v2.device-list-entry` | Device-list entry signed content | `DeviceListEntry.swift` |
+| `milliMind.v3.device-list-entry` | Device-list entry signed content (version 3; `v2` before December 2026) | `DeviceListEntry.swift` |
+| `milliMind.v3.device-list-recovery-proof` | Device-list recovery proof (section 4.1) | `DeviceListEntry.swift` |
 | `milliMind.v1.device-details` | Device details associated data | `DeviceDetails.swift` |
 | `milliMind.v2.checkpoint` | Checkpoint signed content | `CheckpointRecord.swift` |
 | `milliMind.v2.compaction` | Compaction signed content | `CompactionRecord.swift` |
@@ -941,6 +976,6 @@ Scripts/test-keychain.sh
 Scripts/check-boundary.sh
 ```
 
-The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half), chain checks, record keys (each domain's round trip, no key opening another's records, records under the wrong key refused, the transition), checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSecurityTests` also covers §2.7's keychain rules against a real keychain: adding never overwrites, background items' accessibility and that nothing syncs, strict items' access control, checking for an item without a prompt, the device identity item (§2.1) and the Session space key with and without the app passcode (§2.5). Those suites need the data protection keychain, which an unsigned `swift test` bundle can't use, so they skip themselves there; `Scripts/test-keychain.sh` runs them hosted by `TestHost/KeychainTestHost` on an iOS Simulator (signed locally, no developer team), where a missing keychain fails the run instead. The Simulator doesn't enforce access control, so refusing a strict item without authentication is checked only on a device with a passcode. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.
+The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half, and a genesis entry a server made from public values, which the recovery proof refuses), epoch commitments to both keys, chain checks, record keys (each domain's round trip, no key opening another's records, records under the wrong key refused, the transition), checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSecurityTests` also covers §2.7's keychain rules against a real keychain: adding never overwrites, background items' accessibility and that nothing syncs, strict items' access control, checking for an item without a prompt, the device identity item (§2.1) and the Session space key with and without the app passcode (§2.5). Those suites need the data protection keychain, which an unsigned `swift test` bundle can't use, so they skip themselves there; `Scripts/test-keychain.sh` runs them hosted by `TestHost/KeychainTestHost` on an iOS Simulator (signed locally, no developer team), where a missing keychain fails the run instead. The Simulator doesn't enforce access control, so refusing a strict item without authentication is checked only on a device with a passcode. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.
 
 To report a vulnerability, see `SECURITY.md`.
