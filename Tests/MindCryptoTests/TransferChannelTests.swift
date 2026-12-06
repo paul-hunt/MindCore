@@ -32,50 +32,127 @@ struct TransferChannelTests {
         #expect(code.isExpired(at: start.addingTimeInterval(301)))
     }
 
+    /// One connection's two ends, as two devices make them: each sends its
+    /// greeting, then derives the channel from the other's.
+    struct Connection: ~Copyable {
+        var sender: TransferChannel
+        var receiver: TransferChannel
+        let senderGreeting: Data
+        let receiverGreeting: Data
+
+        init(_ code: TransferCode, receiverCode: TransferCode? = nil) throws {
+            let sending = TransferHandshake(code: code, role: .sender)
+            let receiving = TransferHandshake(code: receiverCode ?? code, role: .receiver)
+            let senderGreeting = sending.greeting, receiverGreeting = receiving.greeting
+            let sender = try sending.channel(peerGreeting: receiverGreeting)
+            let receiver = try receiving.channel(peerGreeting: senderGreeting)
+            self.sender = sender
+            self.receiver = receiver
+            self.senderGreeting = senderGreeting
+            self.receiverGreeting = receiverGreeting
+        }
+    }
+
     @Test func bothEndsTalkInBothDirections() throws {
         let code = TransferCode.generate()
-        var sender = TransferChannel(code: code, role: .sender)
-        var receiver = TransferChannel(code: try TransferCode(payload: code.payload), role: .receiver)
-        let hello = try receiver.seal(Data("hello".utf8))
-        #expect(try sender.open(hello) == Data("hello".utf8))
+        var link = try Connection(code, receiverCode: try TransferCode(payload: code.payload))
+        let hello = try link.receiver.seal(Data("hello".utf8))
+        #expect(try link.sender.open(hello) == Data("hello".utf8))
         for text in ["first", "second", "third"] {
-            #expect(try receiver.open(try sender.seal(Data(text.utf8))) == Data(text.utf8))
+            let sealed = try link.sender.seal(Data(text.utf8))
+            #expect(try link.receiver.open(sealed) == Data(text.utf8))
         }
         // The plaintext isn't in what goes over the network.
-        let sealed = try sender.seal(Data("Walked to the shop".utf8))
+        let sealed = try link.sender.seal(Data("Walked to the shop".utf8))
         #expect(sealed.range(of: Data("shop".utf8)) == nil)
+        #expect(link.senderGreeting.count == 32)
+        #expect(link.senderGreeting != link.receiverGreeting)
     }
 
     /// A device that didn't scan the code can't send anything accepted.
     @Test func aPeerWithoutTheCodeIsRejected() throws {
         let code = TransferCode.generate()
-        var sender = TransferChannel(code: code, role: .sender)
-        var impostor = TransferChannel(code: TransferCode(id: code.id, secret: TransferCode.generate().secret), role: .receiver)
-        #expect(throws: MindCryptoError.transferRejected) { try sender.open(try impostor.seal(Data("hello".utf8))) }
+        var link = try Connection(code, receiverCode: TransferCode(id: code.id, secret: TransferCode.generate().secret))
+        let forged = try link.receiver.seal(Data("hello".utf8))
+        #expect(throws: MindCryptoError.transferRejected) { try link.sender.open(forged) }
         // Nor with the right secret but another transfer's ID.
-        var otherID = TransferChannel(code: TransferCode(id: "zzzzzzzz", secret: code.secret), role: .receiver)
-        #expect(throws: MindCryptoError.transferRejected) { try sender.open(try otherID.seal(Data("hello".utf8))) }
+        var otherID = try Connection(code, receiverCode: TransferCode(id: "zzzzzzzz", secret: code.secret))
+        let moved = try otherID.receiver.seal(Data("hello".utf8))
+        #expect(throws: MindCryptoError.transferRejected) { try otherID.sender.open(moved) }
     }
 
     @Test func alteredReplayedOrReorderedMessagesAreRejected() throws {
         let code = TransferCode.generate()
-        var sender = TransferChannel(code: code, role: .sender)
-        var receiver = TransferChannel(code: code, role: .receiver)
-        let first = try sender.seal(Data("one".utf8))
-        let second = try sender.seal(Data("two".utf8))
+        var link = try Connection(code)
+        let first = try link.sender.seal(Data("one".utf8))
+        let second = try link.sender.seal(Data("two".utf8))
 
         var altered = first
         altered[altered.startIndex] ^= 1
-        #expect(throws: MindCryptoError.transferRejected) { try receiver.open(altered) }
-        #expect(throws: MindCryptoError.transferRejected) { try receiver.open(second) }
-        #expect(try receiver.open(first) == Data("one".utf8))
-        #expect(throws: MindCryptoError.transferRejected) { try receiver.open(first) }
-        #expect(try receiver.open(second) == Data("two".utf8))
+        #expect(throws: MindCryptoError.transferRejected) { try link.receiver.open(altered) }
+        #expect(throws: MindCryptoError.transferRejected) { try link.receiver.open(second) }
+        #expect(try link.receiver.open(first) == Data("one".utf8))
+        #expect(throws: MindCryptoError.transferRejected) { try link.receiver.open(first) }
+        #expect(try link.receiver.open(second) == Data("two".utf8))
         // A message sent back to the side that sealed it doesn't open.
-        var echo = TransferChannel(code: code, role: .sender)
-        var sameSide = TransferChannel(code: code, role: .sender)
-        let own = try sameSide.seal(Data("x".utf8))
-        #expect(throws: MindCryptoError.transferRejected) { try echo.open(own) }
+        let own = try link.receiver.seal(Data("x".utf8))
+        #expect(throws: MindCryptoError.transferRejected) { try link.receiver.open(own) }
+    }
+
+    /// Security review finding 9: someone on the local network records a
+    /// genuine connection's greeting and first message, then replays them on
+    /// a connection of their own under the same code. The listening device's
+    /// new greeting gives that connection new keys, so the replayed message
+    /// doesn't open.
+    @Test func aRecordedFirstMessageReplayedOnANewConnectionIsRejected() throws {
+        let code = TransferCode.generate()
+        var genuine = try Connection(code)
+        let recordedHello = try genuine.receiver.seal(Data("hello from the new device".utf8))
+        #expect(try genuine.sender.open(recordedHello) == Data("hello from the new device".utf8))
+
+        // The replay: the recorded greeting, then the recorded first message.
+        var listening = try TransferHandshake(code: code, role: .sender).channel(peerGreeting: genuine.receiverGreeting)
+        #expect(throws: MindCryptoError.transferRejected) { try listening.open(recordedHello) }
+    }
+
+    /// Two connections under one code never seal under the same key, so a
+    /// position (the nonce) is never reused under one key.
+    @Test func eachConnectionHasItsOwnKeys() throws {
+        let code = TransferCode.generate()
+        var one = try Connection(code)
+        var two = try Connection(code)
+        let message = Data("the same message at the same position".utf8)
+        let first = try one.sender.seal(message)
+        let second = try two.sender.seal(message)
+        #expect(first != second)
+        #expect(throws: MindCryptoError.transferRejected) { try two.receiver.open(first) }
+        #expect(try two.receiver.open(second) == message)
+    }
+
+    /// A greeting that isn't 32 bytes, or is this end's own sent back, is refused.
+    @Test func aBadGreetingIsRefused() throws {
+        let code = TransferCode.generate()
+        #expect(throws: MindCryptoError.transferRejected) {
+            _ = try TransferHandshake(code: code, role: .sender).channel(peerGreeting: Data(count: 31))
+        }
+        let own = Data(repeating: 7, count: 32)
+        #expect(throws: MindCryptoError.transferRejected) {
+            _ = try TransferHandshake(code: code, role: .receiver, greeting: own).channel(peerGreeting: own)
+        }
+    }
+
+    /// No connection starts once the code is more than 5 minutes old,
+    /// counted from when this device made or scanned it.
+    @Test func anExpiredCodeStartsNoConnection() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let code = TransferCode.generate(now: start)
+        let peer = TransferHandshake(code: code, role: .receiver).greeting
+        _ = try TransferHandshake(code: code, role: .sender).channel(peerGreeting: peer, now: start.addingTimeInterval(299))
+        #expect(throws: MindCryptoError.transferCodeExpired) {
+            _ = try TransferHandshake(code: code, role: .sender).channel(peerGreeting: peer, now: start.addingTimeInterval(301))
+        }
+        let scanned = try TransferCode(payload: code.payload, scannedAt: start.addingTimeInterval(200))
+        _ = try TransferHandshake(code: scanned, role: .receiver).channel(peerGreeting: peer, now: start.addingTimeInterval(450))
     }
 
     @Test func framesSplitAStreamBackIntoMessages() throws {

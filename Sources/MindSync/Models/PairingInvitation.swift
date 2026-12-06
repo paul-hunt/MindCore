@@ -31,7 +31,12 @@ public struct PairingInvitation: Sendable, Hashable {
     public let displayerRole: PairingRole
     public let displayer: PairingDisplayer
     let secret: Data
+    /// The expiry the code states.
     public let expiresAt: Date
+    /// When this device stops using the code: the stated expiry, but on the
+    /// scanning device never more than 5 minutes after the scan, whatever
+    /// the code states.
+    public let usableUntil: Date
 
     /// A new invitation with a fresh secret.
     ///
@@ -54,23 +59,26 @@ public struct PairingInvitation: Sendable, Hashable {
         )
     }
 
-    init(requestID: UUID, displayerRole: PairingRole, displayer: PairingDisplayer, secret: Data, expiresAt: Date) {
+    init(requestID: UUID, displayerRole: PairingRole, displayer: PairingDisplayer, secret: Data, expiresAt: Date, usableUntil: Date? = nil) {
         self.requestID = requestID
         self.displayerRole = displayerRole
         self.displayer = displayer
         self.secret = secret
         self.expiresAt = expiresAt
+        self.usableUntil = min(expiresAt, usableUntil ?? expiresAt)
     }
 
-    /// Reads a scanned QR code.
-    public init(text: String) throws(PairingError) {
+    /// Reads a scanned QR code. It is used until the expiry it states, but
+    /// for no more than 5 minutes from `scannedAt`, so a code stating a
+    /// later expiry doesn't last longer.
+    public init(text: String, scannedAt: Date = .now) throws(PairingError) {
         guard text.hasPrefix(Self.textPrefix), let data = Data(base64URL: String(text.dropFirst(Self.textPrefix.count))) else {
             throw .invalidCode
         }
-        try self.init(binary: data)
+        try self.init(binary: data, scannedAt: scannedAt)
     }
 
-    init(binary data: Data) throws(PairingError) {
+    init(binary data: Data, scannedAt: Date) throws(PairingError) {
         let bytes = [UInt8](data)
         let expected = Self.magic.count + 2 + 16 + 16 + Self.keySize * 2 + Self.secretSize + 8
         guard bytes.count == expected, Data(bytes[0..<3]) == Self.magic, bytes[3] == Self.version,
@@ -87,7 +95,8 @@ public struct PairingInvitation: Sendable, Hashable {
         let secret = Data(take(Self.secretSize))
         let seconds = take(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
         guard keys.isWellFormed, seconds <= Self.maximumExpirySeconds else { throw .invalidCode }
-        self.init(requestID: requestID, displayerRole: role, displayer: keys, secret: secret, expiresAt: Date(timeIntervalSince1970: TimeInterval(seconds)))
+        self.init(requestID: requestID, displayerRole: role, displayer: keys, secret: secret, expiresAt: Date(timeIntervalSince1970: TimeInterval(seconds)),
+                  usableUntil: scannedAt.addingTimeInterval(Self.maximumLifetime))
     }
 
     /// The bytes in the QR code. Also authenticated by every pairing message,
@@ -117,7 +126,17 @@ public struct PairingInvitation: Sendable, Hashable {
         Self.textPrefix + binary.base64URLEncodedString()
     }
 
+    /// Whether this device no longer uses the code (`usableUntil`).
     public func isExpired(at date: Date = .now) -> Bool {
-        date >= expiresAt
+        date >= usableUntil
+    }
+
+    /// The same code: equal and hashed by what the QR code holds.
+    public static func == (lhs: PairingInvitation, rhs: PairingInvitation) -> Bool {
+        lhs.binary == rhs.binary
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(binary)
     }
 }

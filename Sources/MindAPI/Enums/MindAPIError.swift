@@ -35,4 +35,7 @@ public enum MindAPIError: Error, Sendable, Equatable {
     case untrustedServerCertificate
     /// The response wasn't what this endpoint returns.
     case invalidResponse
+    /// The response was longer than this call accepts
+    /// (`Endpoint.maximumResponseSize`), so it was not read.
+    case responseTooLarge
 }

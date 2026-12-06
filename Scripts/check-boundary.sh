@@ -11,6 +11,9 @@
 #      packages, no paths outside it, and SwiftUI as its only extra import.
 #   6. Requests are made only in URLSessionTransport, each through the
 #      certificate-pinning task delegate (SECURITY_DESIGN.md §12.6).
+#   7. Nothing reads a URL's contents (Data(contentsOf:) and the like, which
+#      would fetch a remote URL) except Data(contentsOfLocalFile:), which
+#      refuses anything but a file URL.
 set -eu
 cd "$(dirname "$0")/.."
 fail=0
@@ -46,9 +49,23 @@ if grep -rnE 'URLSession|NWConnection|import Network|CFStream|getaddrinfo|socket
     fail=1
 fi
 
+# Reading a URL's contents can reach the network too (a remote URL given to
+# Data(contentsOf:), say). Outside MindAPI, files are read only through
+# Data(contentsOfLocalFile:), which refuses any URL that isn't a file URL.
+localFile=Sources/MindCrypto/Extensions/Data+LocalFile.swift
+if grep -rnE '(Data|NSData|String|NSString|NSAttributedString|NSDictionary|NSArray|NSMutableData|NSMutableString|NSMutableDictionary|NSMutableArray|XMLParser|InputStream|NSImage|UIImage|PropertyListDecoder|JSONDecoder)\((contentsOf|contentsOfURL|url):|\.init\((contentsOf|contentsOfURL):|FileHandle\((forReadingFrom|forUpdating):|CGImageSourceCreateWithURL|CGDataProviderCreateWithURL|CFURLCreateDataAndPropertiesFromResource|NSURLConnection|\.resourceBytes|loadDataRepresentation|NSItemProvider' Sources --include='*.swift' \
+    | grep -v "^$localFile:"; then
+    echo "error: read files with Data(contentsOfLocalFile:) ($localFile); nothing else may read a URL's contents." >&2
+    fail=1
+fi
+if ! grep -q 'guard url.isFileURL' "$localFile"; then
+    echo "error: $localFile must refuse URLs that aren't file URLs." >&2
+    fail=1
+fi
+
 transport=Sources/MindAPI/Models/URLSessionTransport.swift
 if ! grep -q 'ServerTrustCheck(policy: trustPolicy)' "$transport" \
-    || ! grep -q 'session.data(for: request, delegate: check)' "$transport"; then
+    || ! grep -q 'session.bytes(for: request, delegate: check)' "$transport"; then
     echo "error: every request must go through the certificate-pinning task delegate (ServerTrustCheck) in $transport." >&2
     fail=1
 fi

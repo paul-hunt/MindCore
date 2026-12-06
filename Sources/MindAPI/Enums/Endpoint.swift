@@ -67,6 +67,23 @@ public enum Endpoint: Sendable, Hashable {
         }
     }
 
+    /// The longest response accepted for most calls: far more than a device
+    /// list, key history or pairing messages need.
+    public static let defaultMaximumResponseSize = 16 << 20
+
+    /// The longest response body accepted for this call (SECURITY_DESIGN.md
+    /// §12.2). A longer one is refused before it is held whole, so a server
+    /// can't make a device buffer without limit. A page of envelopes can
+    /// legitimately be larger than this; `MindAPIClient.pull` then asks for
+    /// fewer at a time.
+    public var maximumResponseSize: Int {
+        switch self {
+        case .pull: 32 << 20
+        case .largeObjectChunk: 4 << 20
+        default: Self.defaultMaximumResponseSize
+        }
+    }
+
     /// The server's rate-limit group for this call (SECURITY_DESIGN.md §12.5):
     /// after a 429, calls in the same group wait until it says, others
     /// carry on.
