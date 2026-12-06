@@ -78,9 +78,10 @@ public struct KeyAccount: RawRepresentable, Hashable, Sendable {
         KeyAccount(rawValue: "epoch-root.\(number).v1")
     }
 
-    /// An epoch's Session key, 32 bytes. Always strict tier (SECURITY_DESIGN.md §2.7). Absent on
-    /// a device without a passcode; the key is still in this device's key
-    /// envelope on the server.
+    /// An epoch's Session key, as builds before December 2026 kept it
+    /// (strict tier, no passcode copy, never read). No longer stored
+    /// (SECURITY_DESIGN.md §2.7): the name is kept so old copies can be
+    /// deleted (`EpochKeyStore.deleteLegacySessionCopies`).
     public static func epochSessionKey(_ number: UInt32) -> KeyAccount {
         KeyAccount(rawValue: "epoch-session.\(number).v1")
     }
@@ -98,15 +99,18 @@ public struct KeyAccount: RawRepresentable, Hashable, Sendable {
     /// with the keys rather than in preferences a backup could restore.
     public static let syncState = KeyAccount(rawValue: "sync-state.v1")
 
-    /// The recovery secret and epoch 1's keys, held only while turning on
-    /// sync uploads them (seconds), so an interrupted upload can finish with
-    /// the same keys. Removed as soon as the upload completes; the app never
-    /// keeps the recovery secret otherwise (SECURITY_DESIGN.md §6.1).
+    /// The recovery secret and epoch 1's keys, held only until turning on
+    /// sync has uploaded them (usually seconds; longer if the upload is
+    /// interrupted), so an interrupted upload can finish with the same keys.
+    /// Strict tier where the device has a passcode (`PendingSyncSetupStore`).
+    /// Removed as soon as the upload completes; the app never keeps the
+    /// recovery secret otherwise (SECURITY_DESIGN.md §6.1).
     public static let pendingSyncSetup = KeyAccount(rawValue: "sync-setup-pending.v1")
 
-    /// A new epoch made for a rotation (removing a device), held until the
-    /// `rotateEpoch` entry, the new key envelopes, key history and recovery
-    /// envelope are all on the server, so an interrupted rotation finishes
-    /// with the same keys.
+    /// A new epoch made for a rotation (removing a device, or freeing
+    /// space), held until the `rotateEpoch` entry, the new key envelopes, key
+    /// history and recovery envelope are all on the server, so an
+    /// interrupted rotation finishes with the same keys. Background tier
+    /// (`PendingEpochStore`).
     public static let pendingEpoch = KeyAccount(rawValue: "epoch-pending.v1")
 }

@@ -8,10 +8,13 @@ import MindCrypto
 
 /// This device's copies of the account's epoch keys (SECURITY_DESIGN.md §2.2, §2.7).
 ///
-/// The root key is background tier, so sync can work while the device is
-/// locked. The Session key is always strict tier; on a device without a
-/// passcode it can't be stored, and stays only in this device's key envelope
-/// on the server until Session Mode needs it.
+/// Only the root key is kept, background tier, so sync can work while the
+/// device is locked (or with Strict Mode, at the strict tier, plus a passcode
+/// copy with a milliMind passcode). The Session key isn't kept: it stays in
+/// this device's key envelope on the server, which the app fetches when
+/// Session space needs it. Builds before December 2026 also kept it as
+/// `epoch-session.<n>.v1`, which nothing read; `deleteLegacySessionCopies`
+/// removes those.
 public struct EpochKeyStore: Sendable {
     private let keychain: KeychainStore
 
@@ -19,18 +22,13 @@ public struct EpochKeyStore: Sendable {
         self.keychain = keychain
     }
 
-    /// Stores an epoch's keys. Storing the same epoch again is a no-op.
-    ///
-    /// - Returns: whether the Session key was stored too (needs a passcode).
-    @discardableResult
-    public func save(_ epoch: KeyEpoch) throws -> Bool {
-        try addUnlessPresent(epoch.rootKeyMaterial, account: .epochRootKey(epoch.number), tier: .background)
-        guard let session = epoch.sessionKeyMaterial else { return false }
+    /// Stores an epoch's root key. Storing the same epoch again is a no-op.
+    /// The Session key, if `epoch` has one, is not stored.
+    public func save(_ epoch: KeyEpoch) throws {
         do {
-            try addUnlessPresent(session, account: .epochSessionKey(epoch.number), tier: .strict)
-            return true
-        } catch {
-            return false
+            try keychain.add(epoch.rootKeyMaterial, account: .epochRootKey(epoch.number), tier: .background)
+        } catch KeychainError.duplicateItem {
+            // Already stored (a retried setup). Keys never change once stored.
         }
     }
 
@@ -65,18 +63,55 @@ public struct EpochKeyStore: Sendable {
         try keychain.add(epoch.rootKeyMaterial, account: account, protection: .appPassword(allowsBiometry: false), context: context)
     }
 
-    /// Removes an epoch's keys (signing out of sync, or a setup that was
-    /// abandoned before anything reached the server).
+    /// Removes every copy of an epoch's keys: the root key, its passcode
+    /// copy, and a Session key copy an older build kept (signing out of
+    /// sync, a setup abandoned before anything reached the server, or keys
+    /// the account retired).
     public func delete(_ number: UInt32) throws {
         try keychain.delete(account: .epochRootKey(number))
+        try keychain.delete(account: KeyAccount.epochRootKey(number).passcodeCopy)
         try keychain.delete(account: .epochSessionKey(number))
     }
 
-    private func addUnlessPresent(_ data: Data, account: KeyAccount, tier: KeyTier) throws {
-        do {
-            try keychain.add(data, account: account, tier: tier)
-        } catch KeychainError.duplicateItem {
-            // Already stored (a retried setup). Keys never change once stored.
+    /// Removes every epoch key on this device, whatever its number: those
+    /// the keychain lists, and by name every epoch up to `newest` (macOS
+    /// doesn't list access-controlled items without asking).
+    public func deleteAll(through newest: UInt32) throws {
+        var numbers = try storedEpochNumbers()
+        if newest > 0 { numbers.formUnion(1...newest) }
+        for number in numbers.sorted() {
+            try delete(number)
         }
+    }
+
+    /// Removes the `epoch-session.<n>.v1` copies older builds kept
+    /// (SECURITY_DESIGN.md §2.7): every one listed, and by name every epoch
+    /// up to `newest`. The root keys stay.
+    public func deleteLegacySessionCopies(through newest: UInt32) throws {
+        var numbers = Set(try keychain.accounts().compactMap { Self.epochNumber(in: $0, prefix: Self.sessionPrefix) })
+        if newest > 0 { numbers.formUnion(1...newest) }
+        for number in numbers.sorted() {
+            try keychain.delete(account: .epochSessionKey(number))
+        }
+    }
+
+    /// The numbers of the epochs this device holds any key item for, as far
+    /// as the keychain lists them without asking.
+    public func storedEpochNumbers() throws -> Set<UInt32> {
+        Set(try keychain.accounts().compactMap { account in
+            Self.epochNumber(in: account, prefix: Self.rootPrefix) ?? Self.epochNumber(in: account, prefix: Self.sessionPrefix)
+        })
+    }
+
+    private static let rootPrefix = "epoch-root."
+    private static let sessionPrefix = "epoch-session."
+
+    /// `n` from `<prefix><n>.v1`, or its passcode copy `<prefix><n>.v1.passcode`.
+    private static func epochNumber(in account: KeyAccount, prefix: String) -> UInt32? {
+        guard account.rawValue.hasPrefix(prefix) else { return nil }
+        let rest = account.rawValue.dropFirst(prefix.count)
+        guard let dot = rest.firstIndex(of: "."), let number = UInt32(rest[..<dot]) else { return nil }
+        let suffix = rest[dot...]
+        return suffix == ".v1" || suffix == ".v1.passcode" ? number : nil
     }
 }

@@ -69,6 +69,21 @@ struct KeychainStoreTests {
         #endif
     }
 
+    /// Listing finds every item, an access-controlled one too (iOS),
+    /// without asking and without reading any key.
+    @Test func listsItemsWithoutPrompting() throws {
+        let other = KeyAccount(rawValue: "other-key")
+        defer { try? store.delete(account: account); try? store.delete(account: other) }
+        #expect(try store.accounts().isEmpty)
+        try store.add(Data([1]), account: account, tier: .background)
+        try store.add(Data([2]), account: other, tier: .strict)
+        #if os(macOS)
+        #expect(try store.accounts().contains(account))
+        #else
+        #expect(Set(try store.accounts()) == [account, other])
+        #endif
+    }
+
     /// Checking for an item never prompts, even for an access-controlled one.
     @Test func existsReportsItemsWithoutPrompting() throws {
         defer { try? store.delete(account: account) }

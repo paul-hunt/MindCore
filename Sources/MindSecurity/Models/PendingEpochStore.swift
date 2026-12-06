@@ -9,6 +9,12 @@ import MindCrypto
 /// `rotateEpoch` entry commits to it, so every later step must use the same
 /// keys, even after the app was stopped part-way. Background tier, this
 /// device only, removed when the rotation is complete.
+///
+/// It holds the Session key too, because the key envelopes and recovery
+/// envelope still to publish carry it, and background sync finishes an
+/// interrupted rotation. That is no weaker than the Session key's other
+/// copy on this device: its key envelope, which opens with the
+/// background-tier device identity (SECURITY_DESIGN.md §2.7).
 public struct PendingEpochStore: Sendable {
     private let keychain: KeychainStore
     static let version: UInt8 = 1
