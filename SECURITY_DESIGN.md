@@ -73,7 +73,8 @@ Device identity (per device, never leaves it)
 
 Key epoch N (per account, random, shared by trusted devices)
 ├── root key (256-bit)  ── HKDF ──> journal-records, derived-records, device-list-details,
-│                                    checkpoints, job-keys, key-history, key-commitment, backups
+│                                    checkpoints, job-keys, key-history, key-commitment, backups,
+│                                    large-objects
 └── Session key (256-bit) ── HKDF ──> session-records
 
 Recovery secret (256-bit, written as 24 words)
@@ -198,7 +199,7 @@ Where each key is kept, as MindSecurity stores it:
 | `device-identity.v1` | `DeviceIdentityStore` | Background |
 | `epoch-root.<n>.v1` | `EpochKeyStore.save` | Background |
 | `epoch-root.<n>.v1.passcode` | `EpochKeyStore.savePasscodeCopy` | App passcode only |
-| `epoch-session.<n>.v1` | `EpochKeyStore.save` | Strict (user presence). If it can't be stored (no device passcode), `save` returns `false` and the key stays only in this device's key envelope on the server |
+| `epoch-session.<n>.v1` | `EpochKeyStore.save` | Strict (user presence). If it can't be stored (no device passcode), `save` returns `false` and the key stays only in this device's key envelope on the server. It has no passcode copy, so the device passcode opens it even with an app passcode set; milliMind doesn't read it (section 2.8) |
 | `session-space.v1` | `SessionSpaceKeyStore.create()` | Strict (user presence) |
 | `session-space.v1` and `.passcode` | `SessionSpaceKeyStore.create(passcodeContext:biometrics:)` | Biometrics-only main copy (if biometrics are on), plus a passcode-only copy |
 | `sync-setup-pending.v1` | `PendingSyncSetupStore` | Background; holds the recovery secret and epoch 1 only while sync setup uploads them, then deleted |
@@ -215,7 +216,7 @@ Where each key is kept, as MindSecurity stores it:
 - The sealed bytes then travel as the payload of an ordinary sync record, inside an envelope under `journalRecords` (section 7). Sync therefore never needs the Session key and can run while the device is locked; the server sees one more envelope.
 - **Kept on a device** only sealed under that device's Session space key (`sealed(under:)`), with a record ID derived from `"milliMind.v1.session-record-key" ‖ accountID ‖ BE32(epoch number)`, so it is protected exactly as Session space is (section 2.5), and a kept key cannot be passed off as another epoch's or account's.
 
-When the app fetches the Session key, and when it opens and re-seals received sessions, is the app's decision; MindCore supplies only the key and the format.
+When the app fetches the Session key, and when it opens and re-seals received sessions, is the app's decision; MindCore supplies only the key and the format. milliMind fetches it from this device's key envelope and key history only while Session space is open, and keeps the derived key sealed under the Session space key; it never reads the `epoch-session.<n>.v1` keychain item (section 2.7).
 
 ## 3. Record encryption
 
@@ -828,6 +829,8 @@ Checked against MindCore's formats and the server's database schema. "Server" in
 | Direct transfers | No | Local network only; the server is not involved |
 | Quick Capture | No | Local files only |
 
+**Server behaviour: retention.** Deleting an account deletes everything the server stores for it: the device list, envelopes, key envelopes, key history, recovery envelopes, sign-in sessions, pairing requests, job leases and large-object chunks. The server's daily clean-up does the same to an account whose subscription lapsed more than 30 days ago (counted from the entitlement's expiry, waiting while the App Store retries a failed renewal, for at most 60 days), and to an account that never had a subscription 30 days after it was created. The server's database keeps point-in-time recovery data for its own retention window, so deleted ciphertext is not gone at once.
+
 ## 14. Known limitations and what is not built yet
 
 ### Not audited
@@ -880,7 +883,7 @@ These strings are part of the formats. Changing one would make existing data unr
 
 | Label | Use | File |
 |---|---|---|
-| `milliMind.v1.journal-records` … `milliMind.v1.backups` | HKDF info per key domain (section 2.3) | `MindCrypto/Enums/KeyDomain.swift` |
+| `milliMind.v1.journal-records` … `milliMind.v1.large-objects` | HKDF info per key domain (section 2.3) | `MindCrypto/Enums/KeyDomain.swift` |
 | `milliMind.v1.epoch-commitment` | Epoch commitment message | `KeyEpoch.swift` |
 | `milliMind.v1.envelope` | Envelope header associated data | `EnvelopeHeader.swift` |
 | `milliMind.v1.derived-records`, `milliMind.v1.checkpoints` | Also appended, length-prefixed, to the envelope associated data under those keys | `EnvelopeSealer.swift` |
