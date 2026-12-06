@@ -10,17 +10,20 @@ import MindCrypto
 /// returned, so a device can't publish an entry other devices would reject.
 public enum DeviceListAuthor {
     /// The first entry of a new account's list, made by its first device when
-    /// the user turns on sync. It is self-signed and carries the recovery
-    /// signing key and epoch 1's commitment.
+    /// the user turns on sync. It is self-signed, carries the recovery
+    /// signing key and epoch 1's commitments, and is signed by the recovery
+    /// key too (SECURITY_DESIGN.md §4.4): the first device holds the words.
     public static func genesis(
         accountID: UUID,
         identity: DeviceIdentity,
-        recoverySigningKey: HybridPublicKey,
+        recoverySigningKey recoveryKey: HybridSigningKey,
         epoch: KeyEpoch,
         details: DeviceDetails? = nil,
         at date: Date = .now
     ) throws -> (entry: DeviceListEntry, list: VerifiedDeviceList) {
         precondition(epoch.number == 1, "The genesis entry starts epoch 1")
+        guard let sessionKeyCommitment = epoch.sessionKeyCommitment else { throw MindCryptoError.sessionKeyUnavailable }
+        let recoverySigningKey = recoveryKey.publicKey
         let keys = identity.publicKeys
         let unsigned = DeviceListEntry(
             seq: 1,
@@ -35,12 +38,15 @@ public enum DeviceListAuthor {
             recoveryPostQuantumSigningPublicKey: recoverySigningKey.postQuantum,
             epochNumber: 1,
             epochCommitment: epoch.commitment,
+            sessionKeyCommitment: sessionKeyCommitment,
             signerDeviceID: keys.deviceID,
             timestamp: DeviceListEntry.wholeMilliseconds(date),
             encryptedDetails: try details?.seal(accountID: accountID, deviceID: keys.deviceID, epoch: epoch),
             signature: Data()
         )
-        let entry = unsigned.signed(try identity.hybridSigningKey.signature(for: unsigned.signedContent(accountID: accountID)))
+        let entry = unsigned
+            .withRecoverySignature(try recoveryKey.signature(for: unsigned.recoveryProofContent(accountID: accountID)))
+            .signed(try identity.hybridSigningKey.signature(for: unsigned.signedContent(accountID: accountID)))
         return (entry, try VerifiedDeviceList(genesis: entry, accountID: accountID))
     }
 
@@ -99,23 +105,27 @@ public enum DeviceListAuthor {
         signer: DeviceListSigner,
         at date: Date = .now
     ) throws -> (entry: DeviceListEntry, list: VerifiedDeviceList) {
-        try append(to: list, signer: signer, at: date) { seq, prev, timestamp in
+        guard let sessionKeyCommitment = epoch.sessionKeyCommitment else { throw MindCryptoError.sessionKeyUnavailable }
+        return try append(to: list, signer: signer, at: date) { seq, prev, timestamp in
             DeviceListEntry(
                 seq: seq, prevEntryHash: prev, action: .rotateEpoch,
-                epochNumber: epoch.number, epochCommitment: epoch.commitment,
+                epochNumber: epoch.number, epochCommitment: epoch.commitment, sessionKeyCommitment: sessionKeyCommitment,
                 signerDeviceID: signer.deviceID, timestamp: timestamp, signature: Data()
             )
         }
     }
 
-    /// Replaces the recovery signing key (SECURITY_DESIGN.md §6).
+    /// Replaces the recovery signing key (SECURITY_DESIGN.md §6.5). The new
+    /// key signs the entry too, so the author must hold the new words. Follow
+    /// it with `rotateEpoch`: until then `epochPredatesRecoveryKey` is true.
     public static func rotateRecovery(
-        to recoverySigningKey: HybridPublicKey,
+        to recoveryKey: HybridSigningKey,
         in list: VerifiedDeviceList,
         signer: DeviceListSigner,
         at date: Date = .now
     ) throws -> (entry: DeviceListEntry, list: VerifiedDeviceList) {
-        try append(to: list, signer: signer, at: date) { seq, prev, timestamp in
+        let recoverySigningKey = recoveryKey.publicKey
+        return try append(to: list, signer: signer, at: date, recoveryKey: recoveryKey) { seq, prev, timestamp in
             DeviceListEntry(
                 seq: seq, prevEntryHash: prev, action: .rotateRecovery,
                 recoverySigningPublicKey: recoverySigningKey.classical,
@@ -129,9 +139,13 @@ public enum DeviceListAuthor {
         to list: VerifiedDeviceList,
         signer: DeviceListSigner,
         at date: Date,
+        recoveryKey: HybridSigningKey? = nil,
         make: (UInt64, Data, Date) -> DeviceListEntry
     ) throws -> (entry: DeviceListEntry, list: VerifiedDeviceList) {
-        let unsigned = make(list.head.seq + 1, list.head.entryHash, DeviceListEntry.wholeMilliseconds(date))
+        var unsigned = make(list.head.seq + 1, list.head.entryHash, DeviceListEntry.wholeMilliseconds(date))
+        if let recoveryKey {
+            unsigned = unsigned.withRecoverySignature(try recoveryKey.signature(for: unsigned.recoveryProofContent(accountID: list.accountID)))
+        }
         let entry = unsigned.signed(try signer.key.signature(for: unsigned.signedContent(accountID: list.accountID)))
         var next = list
         try next.append(entry)

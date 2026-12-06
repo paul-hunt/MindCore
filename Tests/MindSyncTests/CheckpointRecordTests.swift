@@ -20,7 +20,7 @@ struct CheckpointRecordTests {
         phone = try .generate(deviceID: UUID(), preferSecureEnclave: false)
         mac = try .generate(deviceID: UUID(), preferSecureEnclave: false)
         iPad = try .generate(deviceID: UUID(), preferSecureEnclave: false)
-        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: phone, recoverySigningKey: try HybridSigningKey.generateForTests().publicKey, epoch: epoch)
+        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: phone, recoverySigningKey: try HybridSigningKey.generateForTests(), epoch: epoch)
         let withMac = try DeviceListAuthor.addDevice(mac.publicKeys, details: nil, epoch: epoch, to: genesis.list, signer: .device(phone))
         list = try DeviceListAuthor.addDevice(iPad.publicKeys, details: nil, epoch: epoch, to: withMac.list, signer: .device(phone)).list
     }
@@ -72,7 +72,7 @@ struct CheckpointRecordTests {
         #expect(!record.isValid(in: list, header: header(after: position(mac, 5), by: mac)))
         #expect(!record.isValid(in: list, header: header(after: nil, by: mac)))
         // Another account's list.
-        let other = try DeviceListAuthor.genesis(accountID: UUID(), identity: mac, recoverySigningKey: try HybridSigningKey.generateForTests().publicKey, epoch: epoch).list
+        let other = try DeviceListAuthor.genesis(accountID: UUID(), identity: mac, recoverySigningKey: try HybridSigningKey.generateForTests(), epoch: epoch).list
         #expect(!record.isValid(in: other, header: next))
     }
 

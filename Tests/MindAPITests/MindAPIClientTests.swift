@@ -510,7 +510,7 @@ struct MindAPIClientTests {
 
     @Test func decodesTheServersResponses() async throws {
         let identity = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: false)
-        let recovery = RecoverySecret.generate().hybridSigningPublicKey
+        let recovery = RecoverySecret.generate().hybridSigningKey
         let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: identity, recoverySigningKey: recovery, epoch: .generate(number: 1), details: nil)
         let entryJSON = String(decoding: try JSONEncoder.mindAPI.encode(genesis.entry), as: UTF8.self)
         let hash = genesis.entry.hash(accountID: accountID).base64EncodedString()

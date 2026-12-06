@@ -11,6 +11,13 @@ import MindCrypto
 /// keys beside their P-256 ones, the recovery key has an ML-DSA-65 half, and
 /// `signature` is hybrid (`HybridPublicKey`): ECDSA then ML-DSA, both checked.
 ///
+/// Version 3 (SECURITY_DESIGN.md §4.1, §4.4): an entry that introduces a
+/// recovery key (`genesis`, `rotateRecovery`) also carries
+/// `recoverySignature`, a hybrid signature by that recovery key, so only
+/// someone holding the words can put their key in a list; and epochs are
+/// committed to by both keys (`sessionKeyCommitment`). Version 2 lists
+/// were TestFlight only; those accounts were reset.
+///
 /// Which optional fields are present depends on `action`. Device names, models
 /// and capabilities are only ever in `encryptedDetails`.
 public struct DeviceListEntry: Sendable, Hashable, Codable {
@@ -32,12 +39,18 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
     public let epochNumber: UInt32?
     /// For `genesis` and `rotateEpoch`: `KeyEpoch.commitment` of the epoch.
     public let epochCommitment: Data?
+    /// For `genesis` and `rotateEpoch`: `KeyEpoch.sessionKeyCommitment` of the epoch.
+    public let sessionKeyCommitment: Data?
     /// For `revokeDevice`: last `deviceSeq` accepted from the revoked device.
     public let revokedAfterDeviceSeq: UInt64?
     /// The signing device, or `nil` when signed by the recovery signing key.
     public let signerDeviceID: UUID?
     public let timestamp: Date
     public let encryptedDetails: Data?
+    /// For `genesis` and `rotateRecovery`: a hybrid signature by the recovery
+    /// key the entry introduces, over `recoveryProofContent` (proof that the
+    /// author held the words). Like `signature`, not part of the hash.
+    public let recoverySignature: Data?
     public let signature: Data
 
     public init(
@@ -53,10 +66,12 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
         recoveryPostQuantumSigningPublicKey: Data? = nil,
         epochNumber: UInt32? = nil,
         epochCommitment: Data? = nil,
+        sessionKeyCommitment: Data? = nil,
         revokedAfterDeviceSeq: UInt64? = nil,
         signerDeviceID: UUID?,
         timestamp: Date,
         encryptedDetails: Data? = nil,
+        recoverySignature: Data? = nil,
         signature: Data
     ) {
         self.seq = seq
@@ -71,10 +86,12 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
         self.recoveryPostQuantumSigningPublicKey = recoveryPostQuantumSigningPublicKey
         self.epochNumber = epochNumber
         self.epochCommitment = epochCommitment
+        self.sessionKeyCommitment = sessionKeyCommitment
         self.revokedAfterDeviceSeq = revokedAfterDeviceSeq
         self.signerDeviceID = signerDeviceID
         self.timestamp = timestamp
         self.encryptedDetails = encryptedDetails
+        self.recoverySignature = recoverySignature
         self.signature = signature
     }
 
@@ -86,7 +103,7 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
     /// can't be replayed into another account's list.
     public func signedContent(accountID: UUID) -> Data {
         var data = Data()
-        data.appendLengthPrefixed(Data("milliMind.v2.device-list-entry".utf8))
+        data.appendLengthPrefixed(Data("milliMind.v3.device-list-entry".utf8))
         data.append(accountID.rawBytes)
         data.appendBigEndian(seq)
         data.appendLengthPrefixed(prevEntryHash)
@@ -100,10 +117,22 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
         data.appendOptional(recoveryPostQuantumSigningPublicKey) { $0.appendLengthPrefixed($1) }
         data.appendOptional(epochNumber) { $0.appendBigEndian($1) }
         data.appendOptional(epochCommitment) { $0.appendLengthPrefixed($1) }
+        data.appendOptional(sessionKeyCommitment) { $0.appendLengthPrefixed($1) }
         data.appendOptional(revokedAfterDeviceSeq) { $0.appendBigEndian($1) }
         data.appendOptional(signerDeviceID) { $0.append($1.rawBytes) }
         data.appendBigEndian(Self.milliseconds(timestamp))
         data.appendOptional(encryptedDetails) { $0.appendLengthPrefixed($1) }
+        return data
+    }
+
+    /// The bytes the introduced recovery key signs for `recoverySignature`:
+    /// the signed content under its own label, so the proof can't be taken
+    /// for the entry's main signature or the other way round. It covers
+    /// `prevEntryHash`, and so the whole list before the entry.
+    public func recoveryProofContent(accountID: UUID) -> Data {
+        var data = Data()
+        data.appendLengthPrefixed(Data("milliMind.v3.device-list-recovery-proof".utf8))
+        data.append(signedContent(accountID: accountID))
         return data
     }
 
@@ -142,6 +171,15 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
 
     /// The same entry with a signature.
     func signed(_ signature: Data) -> DeviceListEntry {
+        copy(recoverySignature: recoverySignature, signature: signature)
+    }
+
+    /// The same entry with a recovery proof (or none).
+    func withRecoverySignature(_ recoverySignature: Data?) -> DeviceListEntry {
+        copy(recoverySignature: recoverySignature, signature: signature)
+    }
+
+    private func copy(recoverySignature: Data?, signature: Data) -> DeviceListEntry {
         DeviceListEntry(
             seq: seq, prevEntryHash: prevEntryHash, action: action,
             subjectDeviceID: subjectDeviceID, subjectSigningPublicKey: subjectSigningPublicKey,
@@ -150,9 +188,10 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
             subjectEnvelopePublicKey: subjectEnvelopePublicKey,
             recoverySigningPublicKey: recoverySigningPublicKey,
             recoveryPostQuantumSigningPublicKey: recoveryPostQuantumSigningPublicKey,
-            epochNumber: epochNumber, epochCommitment: epochCommitment,
+            epochNumber: epochNumber, epochCommitment: epochCommitment, sessionKeyCommitment: sessionKeyCommitment,
             revokedAfterDeviceSeq: revokedAfterDeviceSeq, signerDeviceID: signerDeviceID,
-            timestamp: timestamp, encryptedDetails: encryptedDetails, signature: signature
+            timestamp: timestamp, encryptedDetails: encryptedDetails,
+            recoverySignature: recoverySignature, signature: signature
         )
     }
 

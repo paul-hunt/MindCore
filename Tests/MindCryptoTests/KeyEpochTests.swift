@@ -34,6 +34,17 @@ struct KeyEpochTests {
         #expect(epoch.key(for: .sessionRecords) != swapped.key(for: .sessionRecords))
     }
 
+    /// Security review finding 7: a second commitment, keyed from the Session key.
+    @Test func theSessionKeyHasItsOwnCommitment() {
+        let epoch = KeyEpoch.generate(number: 4)
+        let swapped = KeyEpoch(number: 4, rootKey: epoch.rootKey, sessionKey: SymmetricKey(size: .bits256))
+        #expect(epoch.commitment == swapped.commitment)
+        #expect(epoch.sessionKeyCommitment != nil && epoch.sessionKeyCommitment != swapped.sessionKeyCommitment)
+        #expect(epoch.sessionKeyCommitment != epoch.commitment)
+        #expect(KeyEpoch(number: 4, rootKey: epoch.rootKey, sessionKey: epoch.sessionKey!).sessionKeyCommitment == epoch.sessionKeyCommitment)
+        #expect(KeyEpoch(number: 4, rootKey: epoch.rootKey).sessionKeyCommitment == nil)
+    }
+
     @Test func aBackgroundLoadHasOnlyTheRootKey() throws {
         let epoch = KeyEpoch.generate(number: 2)
         let background = KeyEpoch(number: 2, rootKey: epoch.rootKey)

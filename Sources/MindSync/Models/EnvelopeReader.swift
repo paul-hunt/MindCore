@@ -51,8 +51,7 @@ public enum EnvelopeReader {
         case .fork: return .fork
         }
 
-        guard let commitment = list.epochCommitments[header.keyEpoch],
-              let keys = epoch(header.keyEpoch), keys.number == header.keyEpoch, keys.commitment == commitment
+        guard let keys = epoch(header.keyEpoch), keys.number == header.keyEpoch, list.confirms(keys)
         else { return .rejected(.unknownEpoch(header.keyEpoch)) }
 
         // The domain isn't in the header for the server to change: only the

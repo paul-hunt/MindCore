@@ -26,8 +26,13 @@ public struct VerifiedDeviceList: Sendable {
     public private(set) var currentEpoch: UInt32
     /// `KeyEpoch.commitment` for every epoch, by number.
     public private(set) var epochCommitments: [UInt32: Data]
+    /// `KeyEpoch.sessionKeyCommitment` for every epoch, by number.
+    public private(set) var sessionKeyCommitments: [UInt32: Data]
     /// The list position where each epoch began (genesis or its `rotateEpoch`).
     public private(set) var epochStartSeqs: [UInt32: UInt64] = [1: 1]
+    /// The list position of the entry that introduced the current recovery
+    /// key (genesis or the newest `rotateRecovery`).
+    public private(set) var recoveryKeySeq: UInt64 = 1
     /// A device was revoked and the keys haven't been rotated yet. Until they
     /// are, nothing but another revocation or the rotation may be appended,
     /// and no new content should be written (SECURITY_DESIGN.md §4.6).
@@ -66,11 +71,13 @@ public struct VerifiedDeviceList: Sendable {
               let recoveryKey = entry.recoverySigningKey, recoveryKey.isWellFormed,
               entry.epochNumber == 1,
               let commitment = entry.epochCommitment, commitment.count == 32,
+              let sessionCommitment = entry.sessionKeyCommitment, sessionCommitment.count == 32,
               entry.revokedAfterDeviceSeq == nil
         else { throw .invalidEntry(seq: seq) }
         guard keys.hybridSigningKey.isValidSignature(entry.signature, for: entry.signedContent(accountID: accountID)) else {
             throw .badSignature(seq: seq)
         }
+        try Self.checkRecoveryProof(entry, by: recoveryKey, accountID: accountID)
         let hash = entry.hash(accountID: accountID)
         self.accountID = accountID
         self.head = DeviceListHead(seq: 1, entryHash: hash)
@@ -79,6 +86,7 @@ public struct VerifiedDeviceList: Sendable {
         self.recoverySigningKey = recoveryKey
         self.currentEpoch = 1
         self.epochCommitments = [1: commitment]
+        self.sessionKeyCommitments = [1: sessionCommitment]
     }
 
     /// Verifies and applies the next entry. On error the list is unchanged.
@@ -102,6 +110,10 @@ public struct VerifiedDeviceList: Sendable {
         if needsEpochRotation, entry.action != .revokeDevice, entry.action != .rotateEpoch {
             throw .rotationRequired(seq: seq)
         }
+        // Only the entries that need them carry a recovery proof or a
+        // Session key commitment.
+        if entry.action != .rotateRecovery, entry.recoverySignature != nil { throw .invalidEntry(seq: seq) }
+        if entry.action != .rotateEpoch, entry.sessionKeyCommitment != nil { throw .invalidEntry(seq: seq) }
 
         var next = self
         switch entry.action {
@@ -131,10 +143,12 @@ public struct VerifiedDeviceList: Sendable {
         case .rotateEpoch:
             guard let number = entry.epochNumber, number == currentEpoch + 1,
                   let commitment = entry.epochCommitment, commitment.count == 32,
+                  let sessionCommitment = entry.sessionKeyCommitment, sessionCommitment.count == 32,
                   entry.subjectDeviceID == nil, !entry.hasSubjectKeys, !entry.hasRecoveryKey, entry.revokedAfterDeviceSeq == nil
             else { throw .invalidEntry(seq: seq) }
             next.currentEpoch = number
             next.epochCommitments[number] = commitment
+            next.sessionKeyCommitments[number] = sessionCommitment
             next.epochStartSeqs[number] = seq
             next.needsEpochRotation = false
 
@@ -143,7 +157,10 @@ public struct VerifiedDeviceList: Sendable {
                   key.classical != recoverySigningKey.classical, key.postQuantum != recoverySigningKey.postQuantum,
                   entry.subjectDeviceID == nil, !entry.hasSubjectKeys, entry.epochNumber == nil, entry.epochCommitment == nil, entry.revokedAfterDeviceSeq == nil
             else { throw .invalidEntry(seq: seq) }
+            // Signed by a device or the old recovery key, and proven by the new one.
+            try Self.checkRecoveryProof(entry, by: key, accountID: accountID)
             next.recoverySigningKey = key
+            next.recoveryKeySeq = seq
         }
 
         let hash = entry.hash(accountID: accountID)
@@ -165,9 +182,37 @@ public struct VerifiedDeviceList: Sendable {
         epochStartSeqs.contains { $0.key > epoch && $0.value <= head.seq }
     }
 
+    /// Whether `epoch` is the one this list committed to under its number:
+    /// the root key always, and the Session key too when the epoch has one
+    /// (every epoch from a key envelope, key history or recovery envelope
+    /// does; a background load from this device's keychain doesn't).
+    /// Check this before trusting keys from anywhere but this device.
+    public func confirms(_ epoch: KeyEpoch) -> Bool {
+        guard let commitment = epochCommitments[epoch.number], commitment == epoch.commitment else { return false }
+        guard let sessionCommitment = epoch.sessionKeyCommitment else { return true }
+        return sessionKeyCommitments[epoch.number] == sessionCommitment
+    }
+
+    /// The current epoch began before the current recovery key was put in
+    /// (SECURITY_DESIGN.md §6.5): the words it replaced, and any recovery
+    /// envelope sealed to them, can still open it. Rotate to a new epoch.
+    public var epochPredatesRecoveryKey: Bool {
+        (epochStartSeqs[currentEpoch] ?? 1) < recoveryKeySeq
+    }
+
     /// The public keys of `deviceID` if it is trusted now.
     public func authorizedKeys(for deviceID: UUID) -> DevicePublicKeys? {
         devices[deviceID]?.keys
+    }
+
+    /// The recovery key an entry introduces must have signed it
+    /// (SECURITY_DESIGN.md §4.4), so a list can't name the person's recovery
+    /// key, which anyone can read, without someone who held the words.
+    private static func checkRecoveryProof(_ entry: DeviceListEntry, by key: HybridPublicKey, accountID: UUID) throws(DeviceListError) {
+        guard let proof = entry.recoverySignature else { throw .missingRecoveryProof(seq: entry.seq) }
+        guard key.isValidSignature(proof, for: entry.recoveryProofContent(accountID: accountID)) else {
+            throw .badRecoveryProof(seq: entry.seq)
+        }
     }
 
     private func checkPin(_ pin: DeviceListHead?) throws(DeviceListError) {
