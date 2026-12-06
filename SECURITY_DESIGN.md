@@ -504,7 +504,7 @@ The envelope says nothing about who made it. A recovering device trusts the keys
 - **The recovery envelope**: the current epoch, and through the key history envelopes on the server, every earlier epoch still held there.
 - **Encrypted backups**: through the recovery recipient (section 10.1).
 - **Session space key copies** (`MindCrypto/Models/WrappedSessionSpaceKey.swift`): the Session space key HPKE-sealed with X-Wing to the recovery public key, info `"milliMind.v2.session-space-backup"`, with the recovery public key itself as associated data. Older copies sealed to the P-256 key (info `"milliMind.v1.session-space-backup"`) still open. On restore the copy is opened, each session is opened and sealed again under the new device's own key, and the copy is never stored as the new device's key.
-- **Account membership**: the recovery signing key can sign device-list entries, such as adding a recovering device when no trusted device remains. A recovery is **not** followed by a rotation: the devices the person no longer has stay in the list, with the current keys, until a trusted device removes them (section 4.6), which rotates.
+- **Account membership**: the recovery signing key can sign device-list entries, such as adding a recovering device when no trusted device remains. Joining with the words does **not** by itself remove anyone or rotate: MindCore leaves that to the app. milliMind, once joined, lists the journal's other devices (all selected) and asks which are lost; each one the person leaves selected is removed by the newly joined device with `revokeDevice`, followed by a rotation (section 4.6). The person can skip this, and a device not removed then keeps the current keys until a trusted device removes it. Each removal's cutoff is the joined device's own verified position for that device, so the joined device syncs first.
 
 Anyone who holds the 24 words therefore holds the whole journal and control of the account's device list.
 
@@ -598,7 +598,9 @@ On push the server checks that the caller is a listed device, that no rotation i
     ‖ for each anchor, ordered by author ID: authorDeviceID ‖ BE64(deviceSeq) ‖ lp(envelope hash)
   ```
 
-- The signature is hybrid. `isValid(in:)` requires: the same account; a device-list head this device's list contains; `2 ≤ retireBelowEpoch ≤` the current epoch, with that epoch already started at or before the record's head; unique anchors; and a signer who is trusted now, or was revoked only after the record's head. Both signature halves must verify.
+- The signature is hybrid. `isValid(in:)` requires: the same account; a device-list head this device's list contains; `2 ≤ retireBelowEpoch ≤` the current epoch, with that epoch already started at or before the record's head; unique anchors; and a signer who is **trusted now**. Both signature halves must verify.
+- **Why trusted now.** The signer chooses the head it names. Accepting a signer "revoked only after the record's head" would let a removed device sign a new compaction at any later time by naming an old head, and a hostile server could hand it to a device reading from scratch, which would start every chain at anchors of the removed device's choosing and silently skip history. So a compaction stops checking out once its signer is removed.
+- **Signing it again.** `statement` is a hash of what a compaction says apart from its signer (account, `retireBelowEpoch`, `throughServerSeq`, anchors); `resigned(by:list:)` signs the same statement as another device. A device that verified a compaction while its signer was trusted keeps its statement; when that signer is later removed, the device signs the same compaction again so that devices added later still accept it. It never signs one again that it didn't verify while its signer was trusted. A server that hid the removal from that device while showing it the removed device's later compaction could get that compaction signed again; that needs the list withheld, which section 4.4 covers.
 
 **Server behaviour.** The server accepts a compaction only from the signing device, checks both halves of the hybrid signature against the signer's keys in the stored device list, verified again, checks the head, refuses a record older than the last one, and deletes the covered envelopes only if they form a prefix of each author's chain and the anchors match the last deleted positions. When no envelope under a retired epoch remains, it also deletes those epochs' key envelopes, key history and older recovery envelopes, and refuses later pushes under them. Pull responses then carry `compactedThrough` and `keysRetiredBelow`.
 
@@ -633,7 +635,7 @@ A checkpoint is a device's signed statement of how far it has verified every aut
   ‖ for each position: authorDeviceID ‖ BE64(deviceSeq) ‖ lp(envelope hash)
 ```
 
-The signature is hybrid. `isValid(in:header:)` requires: the same account; a signer equal to the carrying envelope's author; a head this device's list contains; unique authors, each position at least 1 with a 32-byte hash; the signer's own position equal to the carrying envelope's predecessor (absent if the carrying envelope is the signer's first); and a signer trusted now or revoked only after the checkpoint's head. Both signature halves must verify.
+The signature is hybrid. `isValid(in:header:)` requires: the same account; a signer equal to the carrying envelope's author; a head this device's list contains; unique authors, each position at least 1 with a 32-byte hash; the signer's own position equal to the carrying envelope's predecessor (absent if the carrying envelope is the signer's first); and a signer trusted now, or revoked only after the checkpoint's head **and** carried in an envelope at or before its revocation cutoff (`lastAcceptedDeviceSeq`, section 4.6). The head alone is the signer's choice, so it can't bound when a removed device signed; the cutoff can, because `EnvelopeReader` refuses the removed device's envelopes after it. Both signature halves must verify.
 
 ### 8.2 What it detects
 
@@ -674,7 +676,8 @@ A hybrid signature is valid only if both the ECDSA P-256 and the ML-DSA-65 halve
 - device-list entries (`DeviceListEntry`, verified by `VerifiedDeviceList`), and their recovery proofs (section 4.1);
 - the recovery key certificate (`RecoveryKeyCertificate`);
 - compaction records (`CompactionRecord`);
-- checkpoint records (`CheckpointRecord`).
+- checkpoint records (`CheckpointRecord`);
+- backups, by the device that made them (`JournalBackup`, version 4, section 10.1).
 
 **Server behaviour.** Where the server sees a hybrid signature and the signer's keys, it checks **both** halves and refuses if either fails: device-list entries and their recovery proofs (section 4) and compaction records (section 7.6). It uses the runtime's own WebCrypto ML-DSA-65 (pure ML-DSA with an empty context, as CryptoKit signs; Cloudflare's `webcrypto_modern_algorithms` compatibility flag), and refuses every signature if the runtime can't verify ML-DSA. Verification takes about 0.1 ms per signature. It checks the recovery certificate's size only, and never sees checkpoint records, which are encrypted. Devices check both halves of everything themselves, and the security rests on their check.
 
@@ -698,16 +701,18 @@ A hybrid signature is valid only if both the ECDSA P-256 and the ML-DSA-65 halve
 **File layout:**
 
 ```
-"MMBACKUP" (8) ‖ version (1) ‖ BE32(header length) ‖ header (JSON) ‖ chunk ‖ chunk ‖ ...
+"MMBACKUP" (8) ‖ version (1) ‖ BE32(header length) ‖ header (JSON) ‖ [BE32(maker length) ‖ maker (JSON)] ‖ chunk ‖ chunk ‖ ...
 chunk = BE32(sealed length) ‖ ciphertext ‖ tag (16)
 ```
+
+The maker block is in version 4 files only; its length is 0 when the backup is unsigned.
 
 **Header** (JSON, sorted keys, millisecond dates), in the clear but authenticated: `backupID` (random UUID), `createdAt`, optional `accountID`, `recordCount`, and `recipients`. What the contents are is up to the caller.
 
 **Content encryption.** A random 256-bit content key. The contents are split into chunks of up to 1 MiB, each sealed with AES-256-GCM:
 
 - nonce: 12 bytes, the chunk index as `BE64` in bytes 4 to 11, and `0x80` in byte 0 on the last chunk (bytes 1 to 3 are zero);
-- associated data: version 3, `SHA-256(version byte ‖ header JSON)`; versions 1 and 2, `SHA-256(header JSON)`.
+- associated data: versions 3 and 4, `SHA-256(version byte ‖ header JSON)`; versions 1 and 2, `SHA-256(header JSON)`.
 
 Chunks therefore cannot be reordered, dropped, cut short or moved to another backup: a file cut at a chunk boundary fails, because its new last chunk was not sealed with the last-chunk flag, and trailing data after the last chunk is refused. In version 3 the version byte is also bound in, so a file cannot be relabelled as an older version to get past a reader that would refuse it. Empty contents still produce one (empty) chunk.
 
@@ -722,9 +727,18 @@ Chunks therefore cannot be reordered, dropped, cut short or moved to another bac
 |---|---|---|---|
 | 1 | P-256 HPKE | SHA-256 of header | No (read only) |
 | 2 | X-Wing HPKE | SHA-256 of header | No (read only) |
-| 3 | X-Wing HPKE | SHA-256 of version byte and header | Yes |
+| 3 | X-Wing HPKE | SHA-256 of version byte and header | No (read only) |
+| 4 | X-Wing HPKE | SHA-256 of version byte and header | Yes, with a maker block |
 
-Version 3 is version 2's encryption with the version bound in. It is written because the contents gained records that readers limited to version 2 would only partly restore; those readers refuse it as newer (`unsupportedBackupVersion`) instead. Writing a new backup to a P-256 recovery key is refused (`legacyRecoveryKey`). Backups are local files; MindAPI has no endpoint that uploads them.
+**The maker** (version 4). The recovery recipient is anonymous HPKE to a public key that the server and every backup header reveal, so anyone who knows it can write a complete backup the words open. The device that makes a backup therefore signs it: the maker block is `{"deviceID", "signature"}`, the signature hybrid (ECDSA P-256 and ML-DSA-65, section 9.2) over
+
+```
+"milliMind.v1.backup-maker" ‖ version (1) ‖ SHA-256(version byte ‖ header JSON) ‖ deviceID (16)
+```
+
+The hash is the one every chunk authenticates, so the signature covers the header and, through the content key's AEAD, the contents. The block itself is outside the chunks' associated data: removing it or putting another in its place makes a backup whose maker can't be checked, never one that passes for another maker. `isMade(by:)` checks the block against a device's public keys; MindCore does not decide whose keys to trust. milliMind checks against keys the restoring device has verified: its own identity ("made by this iPhone"), then, when the backup's account is its sync account, the device list it verifies (a listed device, or a revoked one, by name). Anything else, including every unsigned backup from before version 4, is shown as "couldn't check which device made this backup" and still restores. A device that doesn't sync signs with the same identity it would use for sync, made for the purpose, so its backups can be checked on that device and, after it turns sync on, on the journal's other devices; another device without sync can't check them.
+
+Version 3 is version 2's encryption with the version bound in. Version 4 is version 3 with the maker block; readers that stop at version 3 refuse it as newer. It is written because the contents gained records that readers limited to version 2 would only partly restore; those readers refuse it as newer (`unsupportedBackupVersion`) instead. Writing a new backup to a P-256 recovery key is refused (`legacyRecoveryKey`). Backups are local files; MindAPI has no endpoint that uploads them.
 
 ### 10.2 Direct device transfer
 
@@ -940,7 +954,7 @@ The cryptographic design has **not** been independently audited (see `README.md`
 - **Rotation protects future content only.** A revoked device keeps what it already downloaded. Old envelopes stay readable to anyone with the old keys and a copy of the server's data until compacted, and the server's own backups may keep deleted ciphertext for their retention window. Compaction depends on the server actually deleting; that cannot be verified by devices.
 - **Key history.** Any device holding the current epoch can open every earlier epoch still held in key history. This is deliberate, so later devices can read old records.
 - **The 24 words are everything.** They open the recovery envelope and every backup, and the recovery signing key may sign any device-list entry. They are also stored in the keychain (strict tier where the device has a passcode) until sync setup has uploaded them, then deleted. That is usually seconds; an upload stopped part-way keeps them until setup finishes.
-- **Backup headers are not encrypted.** A backup reveals its creation time, account ID (if synced), record count, epoch numbers and recovery public key. The same recovery public key links all of one person's backups. Backup contents are not padded, so file size reflects content size.
+- **Backup headers are not encrypted.** A backup reveals its creation time, account ID (if synced), record count, epoch numbers and recovery public key, and from version 4 the making device's ID. The same recovery public key links all of one person's backups. A backup's maker can be checked only against keys the restoring device has verified (section 10.1): restored with the words on a device that doesn't sync, a backup is shown as unchecked even when it is genuine. Backup contents are not padded, so file size reflects content size.
 - **Random nonces.** Envelope sealing uses random 96-bit nonces under a per-epoch key. This is safe only while the number of messages sealed under one epoch key stays far below the usual limit of 2³² per key.
 - **Certificate pinning is to authorities, not to the service.** The pins (section 12.6) are the roots of every authority Cloudflare may use, so a certificate any of them issues for `api.millimind.online` is accepted, and Cloudflare itself is trusted with TLS. Pins expire with each build (about 13 months after its release), after which only the system's trust store applies. If Cloudflare moves to an authority that isn't pinned, builds still enforcing pins can't sync until updated or until their pins expire. Pinning to a certificate the service uploads to Cloudflare itself would be narrower, but isn't done.
 - **Passcode guess limiting.** MindSecurity binds keys to an application password through the keychain. MindCore makes no claim about how many guesses the system allows.
@@ -988,6 +1002,7 @@ These strings are part of the formats. Changing one would make existing data unr
 | `milliMind.v1.session-record`, `milliMind.v1.session-record-key` | Session record associated data; ID of the kept Session record key | `SessionRecordKey.swift` |
 | `milliMind.v2.session-space-backup`, `milliMind.v1.session-space-backup` | Session space key copy HPKE info | `WrappedSessionSpaceKey.swift` |
 | `MMBACKUP`, `milliMind backup v2`, `milliMind backup v1` | Backup magic and HPKE info | `JournalBackup.swift` |
+| `milliMind.v1.backup-maker` | Backup maker signed content (version 4) | `JournalBackup.swift` |
 | `MMCI`, `milliMind capture inbox v2`, `milliMind capture inbox v1` | Capture file magic and HPKE info | `CaptureSealer.swift` |
 | `millimind-transfer:1:` | Transfer QR prefix | `TransferCode.swift` |
 | `milliMind transfer v1`, `sender to receiver`, `receiver to sender` | Transfer HKDF salt prefix and info | `TransferChannel.swift` |

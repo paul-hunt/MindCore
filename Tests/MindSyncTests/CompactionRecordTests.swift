@@ -75,4 +75,33 @@ struct CompactionRecordTests {
         let shortHash = SyncCheckpoint(authorDeviceID: iPad.deviceID, deviceSeq: 3, envelopeHash: Data(count: 4))
         #expect(try !CompactionRecord.make(retireBelowEpoch: 2, throughServerSeq: 40, anchors: [shortHash], list: list, identity: phone).isValid(in: list))
     }
+
+    /// Security review 2026-12, finding 8: a removed device signs a new
+    /// compaction naming a head from before its removal, with anchors of
+    /// its choosing. It used to check out (the head was before the
+    /// revocation); only a device trusted now may sign one.
+    @Test func aRemovedDevicesCompactionNamingAnOldHeadIsRefused() throws {
+        let epoch1 = KeyEpoch.generate(number: 1)
+        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: phone, recoverySigningKey: recovery, epoch: epoch1, details: nil)
+        let add = try DeviceListAuthor.addDevice(iPad.publicKeys, details: nil, epoch: epoch1, to: genesis.list, signer: .device(phone))
+        let rotated = try DeviceListAuthor.rotateEpoch(to: .generate(number: 2), in: add.list, signer: .device(phone))
+        let revoke = try DeviceListAuthor.revokeDevice(iPad.deviceID, lastAcceptedDeviceSeq: 3, in: rotated.list, signer: .device(phone))
+        let list = try DeviceListAuthor.rotateEpoch(to: .generate(number: 3), in: revoke.list, signer: .device(phone)).list
+
+        // Signed after its removal, against the list from while it was trusted.
+        let late = try CompactionRecord.make(retireBelowEpoch: 2, throughServerSeq: 900, anchors: [anchor(phone, 80)], list: rotated.list, identity: iPad)
+        #expect(late.deviceListHead.seq < (list.revoked[iPad.deviceID]?.revokedAtSeq ?? 0))
+        #expect(!late.isValid(in: list))
+        // While the iPad was trusted, the same record checked out.
+        #expect(late.isValid(in: rotated.list))
+
+        // A device that verified it then can sign the same compaction again.
+        let again = try late.resigned(by: phone, list: list)
+        #expect(again.isValid(in: list) && again.signerDeviceID == phone.deviceID)
+        #expect(again.statement == late.statement)
+        #expect(again.anchors == late.anchors && again.throughServerSeq == late.throughServerSeq && again.retireBelowEpoch == late.retireBelowEpoch)
+        // Any change to what it says changes the statement.
+        let other = try CompactionRecord.make(retireBelowEpoch: 2, throughServerSeq: 901, anchors: [anchor(phone, 80)], list: list, identity: phone)
+        #expect(other.statement != late.statement)
+    }
 }

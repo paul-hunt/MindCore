@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
+import CryptoKit
 import Foundation
 import MindCrypto
 
@@ -62,24 +63,50 @@ public struct CompactionRecord: Sendable, Hashable, Codable {
         )
     }
 
-    /// Whether a device this list trusted when it was signed made it, for
-    /// epochs the list has, from a list this device's own one extends.
+    /// Whether a device this list trusts **now** made it, for epochs the
+    /// list has, from a list this device's own one extends.
+    ///
+    /// Not "trusted when it was signed": the signer picks the head it names,
+    /// so a removed device could sign a new compaction at any time by naming
+    /// a head from before its removal, and make a device reading from
+    /// scratch start every chain at anchors of its choosing (security
+    /// review finding 8). A compaction whose signer is later removed stops
+    /// checking out; a device that verified it while the signer was
+    /// trusted can sign the same one again (`resigned(by:list:)`).
     public func isValid(in list: VerifiedDeviceList) -> Bool {
-        guard accountID == list.accountID, list.contains(deviceListHead),
-              retireBelowEpoch >= 2, retireBelowEpoch <= list.currentEpoch,
-              let start = list.epochStartSeqs[retireBelowEpoch], start <= deviceListHead.seq,
-              Set(anchors.map(\.authorDeviceID)).count == anchors.count,
-              anchors.allSatisfy({ $0.deviceSeq >= 1 && $0.envelopeHash.count == 32 })
-        else { return false }
-        let signingKey: HybridPublicKey
-        if let keys = list.authorizedKeys(for: signerDeviceID) {
-            signingKey = keys.hybridSigningKey
-        } else if let revoked = list.revoked[signerDeviceID], revoked.revokedAtSeq > deviceListHead.seq {
-            signingKey = revoked.keys.hybridSigningKey
-        } else {
-            return false
+        guard let keys = list.authorizedKeys(for: signerDeviceID) else { return false }
+        return isWellFormed(in: list) && keys.hybridSigningKey.isValidSignature(signature, for: signedContent)
+    }
+
+    /// The same compaction signed by `identity`, a device `list` trusts:
+    /// for when the device that signed it has since been removed.
+    public func resigned(by identity: DeviceIdentity, list: VerifiedDeviceList) throws -> CompactionRecord {
+        try Self.make(retireBelowEpoch: retireBelowEpoch, throughServerSeq: throughServerSeq, anchors: anchors, list: list, identity: identity)
+    }
+
+    /// What the compaction says, apart from who signed it: its retired
+    /// epoch, extent and anchors. A device keeps this for the compaction it
+    /// verified, to know the same one when it sees it again.
+    public var statement: Data {
+        var data = Data()
+        data.append(accountID.rawBytes)
+        data.appendBigEndian(retireBelowEpoch)
+        data.appendBigEndian(throughServerSeq)
+        data.appendBigEndian(UInt32(anchors.count))
+        for anchor in anchors {
+            data.append(anchor.authorDeviceID.rawBytes)
+            data.appendBigEndian(anchor.deviceSeq)
+            data.appendLengthPrefixed(anchor.envelopeHash)
         }
-        return signingKey.isValidSignature(signature, for: signedContent)
+        return Data(SHA256.hash(data: data))
+    }
+
+    private func isWellFormed(in list: VerifiedDeviceList) -> Bool {
+        accountID == list.accountID && list.contains(deviceListHead)
+            && retireBelowEpoch >= 2 && retireBelowEpoch <= list.currentEpoch
+            && (list.epochStartSeqs[retireBelowEpoch].map { $0 <= deviceListHead.seq } ?? false)
+            && Set(anchors.map(\.authorDeviceID)).count == anchors.count
+            && anchors.allSatisfy { $0.deviceSeq >= 1 && $0.envelopeHash.count == 32 }
     }
 
     /// The bytes the signer signs. The server checks them too.

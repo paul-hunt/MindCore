@@ -10,7 +10,9 @@ import Foundation
 /// File layout:
 ///
 ///     "MMBACKUP" | version (1 byte) | header length (4 bytes, big-endian) |
-///     header (JSON) | chunks
+///     header (JSON) | [maker length (4 bytes) | maker (JSON)] | chunks
+///
+/// The maker block is in version 4 files only, empty when unsigned.
 ///
 /// The contents are sealed under a random 256-bit content key, in chunks of
 /// up to 1 MiB with AES-256-GCM. Each chunk's nonce is its index, with a
@@ -32,6 +34,15 @@ import Foundation
 /// it as from a newer version rather than restore part of it. What the
 /// contents are is the caller's; versions only change when a reader that
 /// skips what it doesn't know would get something wrong.
+///
+/// Version 4 adds the maker block: the device that made the backup signs
+/// the version byte and the header's hash with its hybrid key (ECDSA P-256
+/// and ML-DSA-65, `HybridPublicKey`), so a restore can tell a backup made
+/// by one of the person's devices from one written by anyone who knows the
+/// recovery public key (SECURITY_DESIGN.md §10.1). Through the header hash,
+/// which every chunk authenticates, the signature covers the contents too.
+/// The block itself isn't covered by the chunks: removing or replacing it
+/// only makes the backup one whose maker can't be checked.
 public struct JournalBackup: Sendable {
     public struct Header: Sendable, Hashable, Codable {
         public let backupID: UUID
@@ -51,9 +62,21 @@ public struct JournalBackup: Sendable {
         case epoch(number: UInt32, sealedKey: Data)
     }
 
+    /// Who made a version 4 backup: a device ID and its hybrid signature
+    /// over `makerSignedContent`. Which device that is, and whether to
+    /// trust it, is for the restoring device to settle from keys it has
+    /// verified (its device list, or its own identity).
+    public struct Maker: Sendable, Hashable, Codable {
+        public let deviceID: UUID
+        public let signature: Data
+    }
+
     static let magic = Data("MMBACKUP".utf8)
-    static let version: UInt8 = 3
-    static let readableVersions: Set<UInt8> = [1, 2, 3]
+    static let version: UInt8 = 4
+    static let readableVersions: Set<UInt8> = [1, 2, 3, 4]
+    static let makerLabel = Data("milliMind.v1.backup-maker".utf8)
+    /// Far more than a device ID and a hybrid signature need.
+    static let maximumMakerSize = 16 * 1024
     static let chunkSize = 1 << 20
     /// Versions 2 and 3 (the same encryption).
     static let hpkeInfo = Data("milliMind backup v2".utf8)
@@ -77,21 +100,23 @@ public struct JournalBackup: Sendable {
     // MARK: Making one
 
     /// Seals `contents` for the X-Wing recovery public key and, optionally, an
-    /// epoch. Throws `legacyRecoveryKey` for a P-256 one.
+    /// epoch, signed by `maker` (this device's identity) when given. Throws
+    /// `legacyRecoveryKey` for a P-256 recovery key.
     public static func seal(
         _ contents: Data,
         recordCount: Int,
         recoveryPublicKey: Data,
         epoch: KeyEpoch? = nil,
         accountID: UUID? = nil,
-        createdAt: Date = .now
+        createdAt: Date = .now,
+        maker: DeviceIdentity? = nil
     ) throws -> Data {
-        try seal(contents, recordCount: recordCount, recoveryPublicKey: recoveryPublicKey, epoch: epoch, accountID: accountID, createdAt: createdAt, version: version)
+        try seal(contents, recordCount: recordCount, recoveryPublicKey: recoveryPublicKey, epoch: epoch, accountID: accountID, createdAt: createdAt, version: version, maker: maker)
     }
 
     /// `version` 1 seals to a P-256 recovery key, as the first builds did,
-    /// and 2 without the version bound in: only so tests can prove those
-    /// files still open.
+    /// 2 without the version bound in, and 3 without a maker block: only so
+    /// tests can prove those files still open.
     static func seal(
         _ contents: Data,
         recordCount: Int,
@@ -99,7 +124,8 @@ public struct JournalBackup: Sendable {
         epoch: KeyEpoch?,
         accountID: UUID?,
         createdAt: Date,
-        version: UInt8
+        version: UInt8,
+        maker: DeviceIdentity? = nil
     ) throws -> Data {
         let backupID = UUID()
         let contentKey = SymmetricKey(size: .bits256)
@@ -127,6 +153,15 @@ public struct JournalBackup: Sendable {
         out.append(version)
         out.append(bigEndian(UInt32(headerData.count)))
         out.append(headerData)
+        if version >= 4 {
+            var block = Data()
+            if let maker {
+                let signed = makerSignedContent(header: headerData, version: version, deviceID: maker.deviceID)
+                block = try encoder.encode(Maker(deviceID: maker.deviceID, signature: try maker.hybridSigningKey.signature(for: signed)))
+            }
+            out.append(bigEndian(UInt32(block.count)))
+            out.append(block)
+        }
 
         let aad = Self.associatedData(header: headerData, version: version)
         let chunks = stride(from: 0, to: max(contents.count, 1), by: chunkSize).map { start in
@@ -146,6 +181,9 @@ public struct JournalBackup: Sendable {
     public let header: Header
     /// The file's format version.
     public let version: UInt8
+    /// Who signed it, if anyone (version 4 on). Not to be believed until
+    /// `isMade(by:)` checks it against keys this device has verified.
+    public let maker: Maker?
     private let headerData: Data
     private let body: Data
 
@@ -161,12 +199,36 @@ public struct JournalBackup: Sendable {
         offset += 4
         guard length > 0, offset + length <= bytes.count else { throw MindCryptoError.invalidBackup }
         headerData = bytes.subdata(in: bytes.startIndex + offset ..< bytes.startIndex + offset + length)
-        body = bytes.subdata(in: bytes.startIndex + offset + length ..< bytes.endIndex)
+        offset += length
+        var maker: Maker?
+        if version >= 4 {
+            guard offset + 4 <= bytes.count else { throw MindCryptoError.invalidBackup }
+            let makerLength = Int(Self.readUInt32(bytes, at: offset))
+            offset += 4
+            guard makerLength <= Self.maximumMakerSize, offset + makerLength <= bytes.count else { throw MindCryptoError.invalidBackup }
+            if makerLength > 0 {
+                let block = bytes.subdata(in: bytes.startIndex + offset ..< bytes.startIndex + offset + makerLength)
+                guard let decoded = try? Self.decoder.decode(Maker.self, from: block) else { throw MindCryptoError.invalidBackup }
+                maker = decoded
+            }
+            offset += makerLength
+        }
+        self.maker = maker
+        body = bytes.subdata(in: bytes.startIndex + offset ..< bytes.endIndex)
         do {
             header = try Self.decoder.decode(Header.self, from: headerData)
         } catch {
             throw MindCryptoError.invalidBackup
         }
+    }
+
+    /// Whether the device with `keys` signed this backup: its maker block
+    /// names that device and holds both halves of a valid signature by it.
+    /// `false` for an unsigned backup, or one from before version 4.
+    public func isMade(by keys: DevicePublicKeys) -> Bool {
+        guard let maker, maker.deviceID == keys.deviceID else { return false }
+        let signed = Self.makerSignedContent(header: headerData, version: version, deviceID: maker.deviceID)
+        return keys.hybridSigningKey.isValidSignature(maker.signature, for: signed)
     }
 
     /// The epochs a device could open it with.
@@ -237,6 +299,17 @@ public struct JournalBackup: Sendable {
     /// the header, before that the header alone.
     static func associatedData(header: Data, version: UInt8) -> Data {
         Data(SHA256.hash(data: version >= 3 ? Data([version]) + header : header))
+    }
+
+    /// What the maker signs: a label, the version byte, the hash every chunk
+    /// authenticates (so the header and, through it, the contents), and its
+    /// own device ID.
+    static func makerSignedContent(header: Data, version: UInt8, deviceID: UUID) -> Data {
+        var data = makerLabel
+        data.append(version)
+        data.append(associatedData(header: header, version: version))
+        data.append(deviceID.rawBytes)
+        return data
     }
 
     /// The chunk index, big-endian, with 0x80 in the first byte on the last.
