@@ -23,6 +23,9 @@ public struct PairingInvitation: Sendable, Hashable {
     static let textPrefix = "MMPAIR:"
     static let secretSize = 32
     static let keySize = 33
+    /// The latest expiry a code may state (the end of the year 9999), so
+    /// the seconds are exact as a `TimeInterval` and encode again unchanged.
+    static let maximumExpirySeconds: UInt64 = 253_402_300_799
 
     public let requestID: UUID
     public let displayerRole: PairingRole
@@ -83,7 +86,7 @@ public struct PairingInvitation: Sendable, Hashable {
         let keys = PairingDisplayer(deviceID: deviceID, signingKey: Data(take(Self.keySize)), keyAgreementKey: Data(take(Self.keySize)))
         let secret = Data(take(Self.secretSize))
         let seconds = take(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-        guard keys.isWellFormed else { throw .invalidCode }
+        guard keys.isWellFormed, seconds <= Self.maximumExpirySeconds else { throw .invalidCode }
         self.init(requestID: requestID, displayerRole: role, displayer: keys, secret: secret, expiresAt: Date(timeIntervalSince1970: TimeInterval(seconds)))
     }
 
@@ -98,8 +101,15 @@ public struct PairingInvitation: Sendable, Hashable {
         data.append(displayer.signingKey)
         data.append(displayer.keyAgreementKey)
         data.append(secret)
-        data.appendBigEndian(UInt64(max(0, expiresAt.timeIntervalSince1970)))
+        data.appendBigEndian(Self.expirySeconds(expiresAt))
         return data
+    }
+
+    /// Whole seconds since 1970, within what a code may state.
+    static func expirySeconds(_ date: Date) -> UInt64 {
+        let seconds = date.timeIntervalSince1970.rounded(.down)
+        guard seconds > 0 else { return 0 }
+        return UInt64(exactly: seconds).map { min($0, maximumExpirySeconds) } ?? maximumExpirySeconds
     }
 
     /// The text to put in the QR code.

@@ -9,6 +9,8 @@ public enum EnvelopeRejection: Error, Sendable, Equatable {
     /// The author was revoked, and this envelope is past its last accepted one.
     case afterRevocation
     case badSignature
+    /// At position 0, where no author's chain starts (chains start at 1).
+    case invalidPosition
     /// The epoch isn't in the verified list, or this device's key for it
     /// doesn't match the list's commitment.
     case unknownEpoch(UInt32)

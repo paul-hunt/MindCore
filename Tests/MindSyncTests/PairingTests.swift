@@ -36,6 +36,30 @@ struct PairingTests {
         #expect(throws: PairingError.invalidCode) { try PairingInvitation(text: "MMPAIR:not base64!") }
     }
 
+    /// Security review 2026-12, finding 6b: a code whose expiry bytes are
+    /// all `0xFF` (or past the year 9999) is refused, not a crash when the
+    /// scanner encodes it again.
+    @Test func aCodeWithAnImpossibleExpiryIsRefused() throws {
+        let host = PairingHost(identity: trusted, role: .trustedDevice)
+        var bytes = host.invitation.binary
+        bytes.replaceSubrange(bytes.count - 8 ..< bytes.count, with: Data(repeating: 0xFF, count: 8))
+        #expect(throws: PairingError.invalidCode) { try PairingInvitation(text: PairingInvitation.textPrefix + bytes.base64URLEncodedString()) }
+        var tooLate = Data()
+        tooLate.appendBigEndian(PairingInvitation.maximumExpirySeconds + 1)
+        bytes.replaceSubrange(bytes.count - 8 ..< bytes.count, with: tooLate)
+        #expect(throws: PairingError.invalidCode) { try PairingInvitation(text: PairingInvitation.textPrefix + bytes.base64URLEncodedString()) }
+        // The latest allowed one reads and encodes again unchanged.
+        var latest = Data()
+        latest.appendBigEndian(PairingInvitation.maximumExpirySeconds)
+        bytes.replaceSubrange(bytes.count - 8 ..< bytes.count, with: latest)
+        let far = try PairingInvitation(text: PairingInvitation.textPrefix + bytes.base64URLEncodedString())
+        #expect(far.binary == bytes)
+        // A date no code can state encodes as the nearest one, never a crash.
+        #expect(PairingInvitation.expirySeconds(Date(timeIntervalSince1970: 1e300)) == PairingInvitation.maximumExpirySeconds)
+        #expect(PairingInvitation.expirySeconds(Date(timeIntervalSince1970: .nan)) == 0)
+        #expect(PairingInvitation.expirySeconds(Date(timeIntervalSince1970: -5)) == 0)
+    }
+
     @Test func lifetimeIsCappedAtFiveMinutes() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let invitation = PairingInvitation.create(displayerRole: .trustedDevice, displayer: trusted.publicKeys, lifetime: 3600, now: now)

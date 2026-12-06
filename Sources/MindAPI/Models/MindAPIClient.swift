@@ -521,8 +521,14 @@ public actor MindAPIClient {
         return value
     }
 
+    /// The server's `Retry-After` in seconds. `nil` (as if absent) for
+    /// anything but a finite, non-negative number: `nan`, `inf` or `-1`
+    /// would otherwise reach `Task.sleep` or a date.
     static func retryAfter(_ response: HTTPURLResponse) -> TimeInterval? {
-        response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+        guard let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init),
+              seconds.isFinite, seconds >= 0
+        else { return nil }
+        return seconds
     }
 
     static func httpDate(_ text: String) -> Date? {

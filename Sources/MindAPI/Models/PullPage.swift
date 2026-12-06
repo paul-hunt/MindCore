@@ -24,4 +24,23 @@ public struct PullPage: Sendable, Hashable, Decodable {
         self.compactedThrough = compactedThrough
         self.keysRetiredBelow = keysRetiredBelow
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case envelopes, cursor, hasMore, compactedThrough, keysRetiredBelow
+    }
+
+    /// Server sequence numbers above `AcceptedEnvelope.maximumServerSeq`
+    /// make the page invalid, so no device stores one it can't hold.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        envelopes = try container.decode([SyncEnvelope].self, forKey: .envelopes)
+        cursor = try container.decode(UInt64.self, forKey: .cursor)
+        hasMore = try container.decode(Bool.self, forKey: .hasMore)
+        compactedThrough = try container.decodeIfPresent(UInt64.self, forKey: .compactedThrough)
+        keysRetiredBelow = try container.decodeIfPresent(UInt32.self, forKey: .keysRetiredBelow)
+        let limit = AcceptedEnvelope.maximumServerSeq
+        guard cursor <= limit, (compactedThrough ?? 0) <= limit, envelopes.allSatisfy({ ($0.serverSeq ?? 0) <= limit }) else {
+            throw DecodingError.dataCorruptedError(forKey: .cursor, in: container, debugDescription: "serverSeq out of range")
+        }
+    }
 }

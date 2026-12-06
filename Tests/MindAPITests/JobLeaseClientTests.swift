@@ -45,6 +45,20 @@ struct JobLeaseClientTests {
         #expect(reopen["reopenAfterToken"] as? Int == 4)
     }
 
+    /// Security review 2026-12, finding 6 (sweep): a fencing token above
+    /// what a device stores is an invalid reply, not a number to keep.
+    @Test func aFencingTokenOutOfRangeIsAnInvalidResponse() async throws {
+        let tooLarge = UInt64(Int64.max) + 1
+        let transport = FakeTransport { _, index in
+            index == 0
+                ? (200, #"{"lease":{"leaseID":"\#(UUID().uuidString)","fencingToken":\#(tooLarge),"expiresAt":1800000300000}}"#, [:])
+                : (200, #"{"completed":{"fencingToken":\#(tooLarge),"completedAt":1799999000000}}"#, [:])
+        }
+        let api = try client(transport)
+        await #expect(throws: MindAPIError.invalidResponse) { try await api.claimJob(key: key) }
+        await #expect(throws: MindAPIError.invalidResponse) { try await api.claimJob(key: key) }
+    }
+
     @Test func completingALostLeaseSaysSo() async throws {
         let lease = JobLease(leaseID: UUID(), fencingToken: 3, expiresAt: .now)
         let transport = FakeTransport { request, _ in

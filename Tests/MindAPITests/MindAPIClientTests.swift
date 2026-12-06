@@ -331,6 +331,51 @@ struct MindAPIClientTests {
         #expect(await sleeps.values == [2])
     }
 
+    /// Security review 2026-12, finding 6c: a `Retry-After` that isn't a
+    /// finite, non-negative number counts as absent, so the usual backoff
+    /// applies instead of sleeping for `nan` seconds (which traps).
+    @Test func aNonsenseRetryAfterIsIgnored() async throws {
+        for value in ["nan", "inf", "-inf", "-5", "1e400"] {
+            let sleeps = SleepLog()
+            let transport = FakeTransport { _, index in
+                index == 0 ? (503, #"{"error":"internal_error"}"#, ["Retry-After": value]) : (200, #"{"accepted":[]}"#, [:])
+            }
+            let api = client(transport, store: MemoryCredentialStore(session()), sleeps: sleeps)
+            #expect(try await api.push([]).isEmpty)
+            let slept = await sleeps.values
+            #expect(slept.count == 1 && slept.allSatisfy { $0.isFinite && (0...8).contains($0) }, "Retry-After: \(value)")
+        }
+        // A huge but finite one is capped.
+        #expect(RetryPolicy.standard.delay(after: 1, retryAfter: 1e300) == 8)
+        #expect((0.25...0.5).contains(RetryPolicy.standard.delay(after: 1, retryAfter: .nan)))
+        // A rate limit with one waits the default pause, and reports none.
+        let transport = FakeTransport { _, _ in (429, #"{"error":"rate_limited"}"#, ["Retry-After": "nan"]) }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        await #expect(throws: MindAPIError.rateLimited(retryAfter: nil)) { _ = try await api.heads() }
+    }
+
+    /// Security review 2026-12, finding 6d: a `serverSeq` above what any
+    /// device can store makes the reply invalid, at the API boundary.
+    @Test func aServerSeqOutOfRangeIsAnInvalidResponse() async throws {
+        let tooLarge = UInt64(Int64.max) + 1
+        let envelope = #"{"header":{"envelopeID":"\#(UUID().uuidString.lowercased())","authorDeviceID":"\#(UUID().uuidString.lowercased())","deviceSeq":1,"prevEnvelopeHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","keyEpoch":1},"ciphertext":"AQID","signature":"AQID","serverSeq":SEQ}"#
+        for (path, body) in [
+            ("/v1/sync/push", #"{"accepted":[{"envelopeID":"\#(UUID().uuidString)","serverSeq":\#(tooLarge)}]}"#),
+            ("/v1/sync/pull", #"{"envelopes":[],"cursor":\#(tooLarge),"hasMore":false}"#),
+            ("/v1/sync/pull", #"{"envelopes":[],"cursor":1,"hasMore":false,"compactedThrough":\#(UInt64.max)}"#),
+            ("/v1/sync/pull", #"{"envelopes":[\#(envelope.replacingOccurrences(of: "SEQ", with: "\(tooLarge)"))],"cursor":1,"hasMore":false}"#),
+        ] {
+            let transport = FakeTransport { _, _ in (200, body, [:]) }
+            let api = client(transport, store: MemoryCredentialStore(session()))
+            await #expect(throws: MindAPIError.invalidResponse, "\(path)") {
+                if path == "/v1/sync/push" { _ = try await api.push([]) } else { _ = try await api.pull(after: 0) }
+            }
+        }
+        // The largest allowed one reads.
+        let transport = FakeTransport { _, _ in (200, #"{"envelopes":[\#(envelope.replacingOccurrences(of: "SEQ", with: "\(Int64.max)"))],"cursor":\#(Int64.max),"hasMore":false}"#, [:]) }
+        #expect(try await client(transport, store: MemoryCredentialStore(session())).pull(after: 0).cursor == UInt64(Int64.max))
+    }
+
     /// A rate limit with a long wait isn't retried: it's passed on, and calls
     /// in the same group wait without the network until it's over. Other
     /// groups carry on.

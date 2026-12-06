@@ -80,6 +80,40 @@ struct DeviceListTests {
         #expect(throws: DeviceListError.badSignature(seq: 2)) { try VerifiedDeviceList.verify([entries[0], swapped], accountID: accountID) }
     }
 
+    /// `entry` with another timestamp, its signature unchanged.
+    func retimed(_ entry: DeviceListEntry, _ timestamp: Date) -> DeviceListEntry {
+        DeviceListEntry(
+            seq: entry.seq, prevEntryHash: entry.prevEntryHash, action: entry.action,
+            subjectDeviceID: entry.subjectDeviceID, subjectSigningPublicKey: entry.subjectSigningPublicKey,
+            subjectKeyAgreementPublicKey: entry.subjectKeyAgreementPublicKey,
+            subjectPostQuantumSigningPublicKey: entry.subjectPostQuantumSigningPublicKey,
+            subjectEnvelopePublicKey: entry.subjectEnvelopePublicKey,
+            recoverySigningPublicKey: entry.recoverySigningPublicKey,
+            recoveryPostQuantumSigningPublicKey: entry.recoveryPostQuantumSigningPublicKey,
+            epochNumber: entry.epochNumber, epochCommitment: entry.epochCommitment,
+            revokedAfterDeviceSeq: entry.revokedAfterDeviceSeq, signerDeviceID: entry.signerDeviceID,
+            timestamp: timestamp, encryptedDetails: entry.encryptedDetails, signature: entry.signature
+        )
+    }
+
+    /// Security review 2026-12, finding 6a: a timestamp too large (or not a
+    /// number) to sign is an invalid entry, refused before the signature
+    /// check, never a crash. The server can send one as JSON (`1e308`).
+    @Test func aTimestampThatCantBeSignedIsAnInvalidEntry() throws {
+        let (entries, _) = try twoDevices()
+        for timestamp in [Date(timeIntervalSince1970: 1e308), Date(timeIntervalSince1970: -1e308), Date(timeIntervalSince1970: .nan), Date(timeIntervalSince1970: .infinity)] {
+            #expect(throws: DeviceListError.invalidEntry(seq: 1)) { try VerifiedDeviceList.verify([retimed(entries[0], timestamp), entries[1]], accountID: accountID) }
+            #expect(throws: DeviceListError.invalidEntry(seq: 2)) { try VerifiedDeviceList.verify([entries[0], retimed(entries[1], timestamp)], accountID: accountID) }
+            // Hashing one doesn't stop the process either.
+            #expect(retimed(entries[1], timestamp).hash(accountID: accountID).count == 32)
+        }
+        // As JSON from the server.
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(entries)) as? [[String: Any]])
+        json[0]["timestamp"] = 1e308
+        let decoded = try JSONDecoder().decode([DeviceListEntry].self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(throws: DeviceListError.invalidEntry(seq: 1)) { try VerifiedDeviceList.verify(decoded, accountID: accountID) }
+    }
+
     @Test func onlyAuthorizedDevicesMaySign() throws {
         let (entries, list) = try twoDevices()
         // A device that isn't in the list signs an entry adding itself.

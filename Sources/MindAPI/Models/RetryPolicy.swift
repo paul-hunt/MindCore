@@ -30,7 +30,7 @@ public struct RetryPolicy: Sendable {
     /// The wait after attempt `attempt` (1-based) failed. A server's
     /// `Retry-After` is honoured up to `maxDelay`.
     func delay(after attempt: Int, retryAfter: TimeInterval?) -> TimeInterval {
-        if let retryAfter {
+        if let retryAfter, retryAfter.isFinite {
             return min(max(retryAfter, 0), maxDelay)
         }
         let ceiling = min(maxDelay, baseDelay * pow(2, Double(attempt - 1)))

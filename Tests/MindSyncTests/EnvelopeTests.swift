@@ -108,6 +108,32 @@ struct EnvelopeTests {
         #expect(read(two.envelope, checkpoint: one.checkpoint, in: revoked) == .rejected(.afterRevocation))
     }
 
+    /// An envelope at `deviceSeq` 0, properly signed, linking to `previous`
+    /// (EnvelopeAuthor never writes one).
+    func sealAtZero(_ identity: DeviceIdentity, after previous: Data) throws -> SyncEnvelope {
+        let header = EnvelopeHeader(authorDeviceID: identity.deviceID, deviceSeq: 0, prevEnvelopeHash: previous, keyEpoch: 1)
+        let ciphertext = try EnvelopeSealer.seal(try record().encoded(), header: header, accountID: accountID, using: epoch.key(for: .journalRecords))
+        let unsigned = SyncEnvelope(header: header, ciphertext: ciphertext, signature: Data())
+        return SyncEnvelope(header: header, ciphertext: ciphertext, signature: try identity.signingKey.signature(for: unsigned.signedContent(accountID: accountID)))
+    }
+
+    /// Security review 2026-12, finding 3: a removed device (cut off at 0,
+    /// having written nothing) signs envelope after envelope at position 0.
+    /// None is accepted, from a reader with no position for it or with one.
+    @Test func positionZeroCantGetRoundACutoff() throws {
+        let revoked = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 0, in: list, signer: .device(phone)).list
+        var previous = SyncCheckpoint.genesisHash
+        var checkpoint: SyncCheckpoint?
+        for _ in 0..<5 {
+            let envelope = try sealAtZero(mac, after: previous)
+            #expect(read(envelope, checkpoint: checkpoint, in: revoked) == .rejected(.invalidPosition))
+            previous = envelope.hash(accountID: accountID)
+            checkpoint = SyncCheckpoint(authorDeviceID: mac.deviceID, deviceSeq: 0, envelopeHash: previous)
+        }
+        // From a trusted author too: position 0 is never a real envelope.
+        #expect(read(try sealAtZero(phone, after: SyncCheckpoint.genesisHash)) == .rejected(.invalidPosition))
+    }
+
     @Test func anAuthorAheadOfThisDevicesListAsksForARefresh() throws {
         let newer = try DeviceListAuthor.addDevice(try DeviceIdentity.generate(deviceID: UUID(), preferSecureEnclave: false).publicKeys, details: nil, epoch: epoch, to: list, signer: .device(phone)).list
         let sealed = try EnvelopeAuthor.seal(record(head: newer.head), accountID: accountID, identity: phone, epoch: epoch, after: nil).envelope

@@ -156,9 +156,24 @@ public struct DeviceListEntry: Sendable, Hashable, Codable {
         )
     }
 
-    /// Timestamps are signed at millisecond precision.
+    /// Timestamps are signed at millisecond precision. One that doesn't fit
+    /// (from a hostile server: `1e308`, say) is pinned to the nearest end
+    /// here, so building the signed content never stops the process, and
+    /// the entry is refused before its signature is checked
+    /// (`hasValidTimestamp`).
     static func milliseconds(_ date: Date) -> Int64 {
-        Int64((date.timeIntervalSince1970 * 1000).rounded())
+        exactMilliseconds(date) ?? (date.timeIntervalSince1970 < 0 ? .min : .max)
+    }
+
+    /// The signed milliseconds, or `nil` if they don't fit in an `Int64`.
+    static func exactMilliseconds(_ date: Date) -> Int64? {
+        Int64(exactly: (date.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    /// Whether the timestamp can be signed as it is: an entry whose
+    /// timestamp can't is invalid.
+    var hasValidTimestamp: Bool {
+        Self.exactMilliseconds(timestamp) != nil
     }
 
     /// `date` truncated to whole milliseconds, so it survives encoding.

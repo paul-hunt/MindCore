@@ -68,7 +68,8 @@ public struct CompactionRecord: Sendable, Hashable, Codable {
         guard accountID == list.accountID, list.contains(deviceListHead),
               retireBelowEpoch >= 2, retireBelowEpoch <= list.currentEpoch,
               let start = list.epochStartSeqs[retireBelowEpoch], start <= deviceListHead.seq,
-              Set(anchors.map(\.authorDeviceID)).count == anchors.count
+              Set(anchors.map(\.authorDeviceID)).count == anchors.count,
+              anchors.allSatisfy({ $0.deviceSeq >= 1 && $0.envelopeHash.count == 32 })
         else { return false }
         let signingKey: HybridPublicKey
         if let keys = list.authorizedKeys(for: signerDeviceID) {

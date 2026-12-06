@@ -27,6 +27,8 @@ public enum EnvelopeReader {
         epoch: (UInt32) -> KeyEpoch?
     ) -> EnvelopeReading {
         let header = envelope.header
+        // Chains start at 1; position 0 would sit under every cutoff.
+        guard header.deviceSeq >= 1 else { return .rejected(.invalidPosition) }
         let signingKey: Data
         if let keys = list.authorizedKeys(for: header.authorDeviceID) {
             signingKey = keys.signingKey

@@ -60,7 +60,7 @@ public struct VerifiedDeviceList: Sendable {
         let seq = entry.seq
         guard seq == 1 else { throw .sequenceGap(expected: 1, found: seq) }
         guard entry.prevEntryHash == DeviceListEntry.genesisPrevHash else { throw .brokenLink(seq: seq) }
-        guard entry.action == .genesis,
+        guard entry.action == .genesis, entry.hasValidTimestamp,
               let keys = entry.subjectKeys, keys.isWellFormed,
               entry.signerDeviceID == keys.deviceID,
               let recoveryKey = entry.recoverySigningKey, recoveryKey.isWellFormed,
@@ -86,6 +86,7 @@ public struct VerifiedDeviceList: Sendable {
         let seq = entry.seq
         guard seq == head.seq + 1 else { throw .sequenceGap(expected: head.seq + 1, found: seq) }
         guard entry.prevEntryHash == head.entryHash else { throw .brokenLink(seq: seq) }
+        guard entry.hasValidTimestamp else { throw .invalidEntry(seq: seq) }
 
         // Who signed it, and are they allowed to?
         let signerKey: HybridPublicKey

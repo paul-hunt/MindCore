@@ -24,10 +24,17 @@ public enum JobClaim: Sendable, Hashable, Decodable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         if let lease = try container.decodeIfPresent(JobLease.self, forKey: .lease) {
+            // Tokens are stored as signed 64-bit integers, here and on the server.
+            guard lease.fencingToken <= AcceptedEnvelope.maximumServerSeq else {
+                throw DecodingError.dataCorruptedError(forKey: .lease, in: container, debugDescription: "fencingToken out of range")
+            }
             self = .granted(lease)
         } else if let until = try container.decodeIfPresent(Date.self, forKey: .heldUntil) {
             self = .held(until: until)
         } else if let completion = try container.decodeIfPresent(Completion.self, forKey: .completed) {
+            guard completion.fencingToken <= AcceptedEnvelope.maximumServerSeq else {
+                throw DecodingError.dataCorruptedError(forKey: .completed, in: container, debugDescription: "fencingToken out of range")
+            }
             self = .completed(fencingToken: completion.fencingToken, at: completion.completedAt)
         } else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Not a job claim"))

@@ -66,4 +66,13 @@ struct CompactionRecordTests {
                                      throughServerSeq: 40, anchors: record.anchors, signature: record.signature)
         #expect(!other.isValid(in: list))
     }
+
+    /// Security review 2026-12, finding 3: an anchor at position 0 would
+    /// start a chain where none starts; even signed, the compaction is invalid.
+    @Test func anAnchorAtPositionZeroIsRefused() throws {
+        let (_, list) = try afterRemoval()
+        #expect(try !CompactionRecord.make(retireBelowEpoch: 2, throughServerSeq: 40, anchors: [anchor(iPad, 0)], list: list, identity: phone).isValid(in: list))
+        let shortHash = SyncCheckpoint(authorDeviceID: iPad.deviceID, deviceSeq: 3, envelopeHash: Data(count: 4))
+        #expect(try !CompactionRecord.make(retireBelowEpoch: 2, throughServerSeq: 40, anchors: [shortHash], list: list, identity: phone).isValid(in: list))
+    }
 }

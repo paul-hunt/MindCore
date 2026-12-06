@@ -46,4 +46,27 @@ struct ChainVerifierTests {
         let wrongParent = envelope(seq: 2, prev: Data(repeating: 7, count: 32))
         #expect(ChainVerifier.check(wrongParent.header, envelopeHash: wrongParent.hash(accountID: accountID), against: checkpoint) == .fork)
     }
+
+    /// Security review 2026-12, finding 3: chains start at 1, so position 0
+    /// is never accepted, from scratch or linked to an earlier position 0.
+    @Test func positionZeroIsNeverAccepted() {
+        let zero = envelope(seq: 0, prev: SyncCheckpoint.genesisHash)
+        #expect(ChainVerifier.check(zero.header, envelopeHash: zero.hash(accountID: accountID), against: nil) == .fork)
+        let atZero = SyncCheckpoint(authorDeviceID: device, deviceSeq: 0, envelopeHash: zero.hash(accountID: accountID))
+        let again = envelope(seq: 0, prev: atZero.envelopeHash, body: "again")
+        #expect(ChainVerifier.check(again.header, envelopeHash: again.hash(accountID: accountID), against: atZero) == .fork)
+        // A stored position at 0 (from an anchor, say) is no starting point either.
+        let first = envelope(seq: 1, prev: atZero.envelopeHash)
+        #expect(ChainVerifier.check(first.header, envelopeHash: first.hash(accountID: accountID), against: atZero) == .fork)
+    }
+
+    /// Positions at the top of the range neither overflow nor wrap.
+    @Test func theLargestPositionsDontOverflow() {
+        let top = envelope(seq: .max, prev: Data(repeating: 1, count: 32))
+        let atTop = SyncCheckpoint(authorDeviceID: device, deviceSeq: .max, envelopeHash: top.hash(accountID: accountID))
+        #expect(ChainVerifier.check(top.header, envelopeHash: top.hash(accountID: accountID), against: atTop) == .replay)
+        #expect(ChainVerifier.check(top.header, envelopeHash: top.hash(accountID: accountID), against: nil) == .gap(expected: 1))
+        let below = SyncCheckpoint(authorDeviceID: device, deviceSeq: .max - 1, envelopeHash: Data(repeating: 1, count: 32))
+        #expect(ChainVerifier.check(top.header, envelopeHash: top.hash(accountID: accountID), against: below) == .accept)
+    }
 }
