@@ -30,7 +30,7 @@ let package = Package(
         .target(name: "MindSync", dependencies: ["MindCrypto"]),
         .target(name: "MindAPI", dependencies: ["MindCrypto", "MindSync"]),
         .testTarget(name: "MindCryptoTests", dependencies: ["MindCrypto"]),
-        .testTarget(name: "MindSecurityTests", dependencies: ["MindSecurity"]),
+        .testTarget(name: "MindSecurityTests", dependencies: ["MindSecurity", "MindCrypto"]),
         .testTarget(name: "MindSyncTests", dependencies: ["MindSync"]),
         .testTarget(name: "MindAPITests", dependencies: ["MindAPI"]),
     ],

@@ -7,6 +7,8 @@
 #   2. Only Apple frameworks and MindCore's own modules are imported.
 #   3. Only MindAPI may use networking APIs.
 #   4. Every Swift file carries the SPDX licence header.
+#   5. The keychain test host (TestHost/) uses only this repository: no remote
+#      packages, no paths outside it, and SwiftUI as its only extra import.
 set -eu
 cd "$(dirname "$0")/.."
 fail=0
@@ -17,9 +19,11 @@ if grep -nE '\.package\(' Package.swift; then
 fi
 
 allowed='^(Foundation|CryptoKit|Security|LocalAuthentication|os|Testing|PackageDescription|MindCrypto|MindSecurity|MindSync|MindAPI)$'
-for f in $(find Sources Tests -name '*.swift'); do
+hostAllowed='^SwiftUI$'
+for f in $(find Sources Tests TestHost -name '*.swift'); do
     for m in $(sed -nE 's/^[[:space:]]*(@testable[[:space:]]+)?import[[:space:]]+([A-Za-z_]+).*/\2/p' "$f"); do
-        if ! echo "$m" | grep -qE "$allowed"; then
+        if ! echo "$m" | grep -qE "$allowed" \
+            && ! { case "$f" in TestHost/*) true ;; *) false ;; esac && echo "$m" | grep -qE "$hostAllowed"; }; then
             echo "error: $f imports '$m', which is not on the allowlist." >&2
             fail=1
         fi
@@ -29,6 +33,11 @@ for f in $(find Sources Tests -name '*.swift'); do
         fail=1
     fi
 done
+
+if grep -rnE 'XCRemoteSwiftPackageReference|(path|relativePath) = "?\.\./\.\.' TestHost; then
+    echo "error: the test host may only use this repository's own files and package." >&2
+    fail=1
+fi
 
 if grep -rnE 'URLSession|NWConnection|import Network|CFStream|getaddrinfo|socket\(' Sources --include='*.swift' | grep -v '^Sources/MindAPI/'; then
     echo "error: networking is only allowed in Sources/MindAPI." >&2

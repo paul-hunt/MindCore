@@ -934,9 +934,10 @@ These strings are part of the formats. Changing one would make existing data unr
 ```sh
 swift build
 swift test
+Scripts/test-keychain.sh
 Scripts/check-boundary.sh
 ```
 
-The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half), chain checks, record keys (each domain's round trip, no key opening another's records, records under the wrong key refused, the transition), checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.
+The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half), chain checks, record keys (each domain's round trip, no key opening another's records, records under the wrong key refused, the transition), checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSecurityTests` also covers §2.7's keychain rules against a real keychain: adding never overwrites, background items' accessibility and that nothing syncs, strict items' access control, checking for an item without a prompt, the device identity item (§2.1) and the Session space key with and without the app passcode (§2.5). Those suites need the data protection keychain, which an unsigned `swift test` bundle can't use, so they skip themselves there; `Scripts/test-keychain.sh` runs them hosted by `TestHost/KeychainTestHost` on an iOS Simulator (signed locally, no developer team), where a missing keychain fails the run instead. The Simulator doesn't enforce access control, so refusing a strict item without authentication is checked only on a device with a passcode. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.
 
 To report a vulnerability, see `SECURITY.md`.

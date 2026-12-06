@@ -1,4 +1,5 @@
-# MindCore CI: the package's tests and its open-source boundary check
+# MindCore CI: the package's tests, its keychain tests on an iOS Simulator
+# and its open-source boundary check
 # (SECURITY_DESIGN.md, "Checking this document"). Uses no secrets.
 #
 # TODO when this repository is on GitHub: check that the runner image has
@@ -22,9 +23,9 @@ env:
 
 jobs:
   test:
-    name: swift test and boundary check
+    name: swift test, keychain tests and boundary check
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +40,11 @@ jobs:
         run: swift build
       - name: swift test
         run: swift test
+      - name: Keychain tests (iOS Simulator test host)
+        # swift test skips the keychain suites (no data protection keychain
+        # for an unsigned bundle); this runs them hosted by an app signed
+        # locally on a Simulator the script creates and deletes. No team.
+        run: Scripts/test-keychain.sh
       - name: Sources hash
         # The same SHA-256 a milliMind release manifest records as
         # mindCore.sourcesSHA256 for a build from this commit.
