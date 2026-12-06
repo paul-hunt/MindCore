@@ -2,12 +2,19 @@
 // Copyright 2026 The milliMind Authors
 
 /// Why an incoming envelope can't be accepted (SECURITY_DESIGN.md §7.2). Each is a
-/// security problem to surface, never something to skip quietly.
+/// security problem to surface, never something to skip quietly, except
+/// `afterRevocation` (SECURITY_DESIGN.md §7.4).
 public enum EnvelopeRejection: Error, Sendable, Equatable {
     /// The author isn't in the verified device list.
     case unknownAuthor
-    /// The author was revoked, and this envelope is past its last accepted one.
+    /// The author was revoked, and this envelope is past its last accepted
+    /// one. Never applied, and safe to skip without an alert: the removed
+    /// device may have written it between the removing device's last pull
+    /// and the revocation, and anything it writes later lands here too.
     case afterRevocation
+    /// At a revoked author's cutoff position, but not the envelope the
+    /// revocation names: written by the removed device after its removal.
+    case notTheCutoffEnvelope
     case badSignature
     /// At position 0, where no author's chain starts (chains start at 1).
     case invalidPosition

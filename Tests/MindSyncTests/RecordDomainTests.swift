@@ -171,7 +171,7 @@ struct RecordDomainTests {
         #expect(!RecordDomains.allOpen(withIPad, openers: [phone.deviceID, mac.deviceID]))
 
         // The Mac, still old, is removed: the rest decide without it.
-        let removed = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 0, in: list, signer: .device(phone)).list
+        let removed = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 0, lastAcceptedEnvelopeHash: SyncCheckpoint.genesisHash, in: list, signer: .device(phone)).list
         #expect(RecordDomains.allOpen(removed, openers: [phone.deviceID]))
     }
 

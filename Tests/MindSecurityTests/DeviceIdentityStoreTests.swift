@@ -3,6 +3,7 @@
 
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import MindCrypto
 import Testing
 @testable import MindSecurity
@@ -45,6 +46,50 @@ struct DeviceIdentityStoreTests {
         let second = try store.loadOrCreate(deviceID: deviceID)
         defer { try? store.delete() }
         #expect(second.publicKeys != first.publicKeys)
+    }
+
+    /// Security review 2026-12, finding 13: the membership key is a separate
+    /// item, left out of every load background work makes, and read only
+    /// with an authentication context (SECURITY_DESIGN.md §4.3). The
+    /// Simulator doesn't enforce access control, so here an unevaluated
+    /// context reads it; on a device it would ask for the owner.
+    @Test func theMembershipKeyIsLoadedOnlyWithTheOwnersContext() throws {
+        defer { try? store.delete() }
+        let deviceID = UUID()
+        let created = try store.loadOrCreate(deviceID: deviceID)
+        #expect(created.membershipSigningKey == nil)
+        #expect(try store.load(deviceID: deviceID)?.membershipSigningKey == nil)
+        #expect(try keychain.exists(account: .deviceMembershipKey))
+
+        let owner = try #require(try store.load(deviceID: deviceID, authenticatedBy: LAContext()))
+        let key = try #require(owner.membershipSigningKey)
+        #expect(owner.publicKeys == created.publicKeys)
+        let message = Data("addDevice".utf8)
+        #expect(created.membershipKey.isValidSignature(try key.signature(for: message), for: message))
+        #expect(!created.publicKeys.hybridSigningKey.isValidSignature(try key.signature(for: message), for: message))
+
+        try store.delete()
+        #expect(try !keychain.exists(account: .deviceMembershipKey))
+    }
+
+    /// An identity from before membership keys gets one when next loaded.
+    @Test func anEarlierIdentityGetsAMembershipKey() throws {
+        defer { try? store.delete() }
+        let deviceID = UUID()
+        let old = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: false)
+        var data = Data([2])
+        for field in [old.signingKey.storedRepresentation, old.keyAgreementKey.storedRepresentation,
+                      old.postQuantumSigningKey.storedRepresentation, old.envelopeKey.storedRepresentation] {
+            data.append(contentsOf: withUnsafeBytes(of: UInt32(field.count).bigEndian, Array.init))
+            data.append(field)
+        }
+        try keychain.add(data, account: .deviceIdentity, tier: .background)
+
+        let upgraded = try #require(try store.load(deviceID: deviceID))
+        #expect(upgraded.signingKey.publicKey == old.signingKey.publicKey)
+        #expect(upgraded.membershipKey != old.membershipKey)
+        #expect(try store.load(deviceID: deviceID)?.publicKeys == upgraded.publicKeys)
+        #expect(try store.load(deviceID: deviceID, authenticatedBy: LAContext())?.membershipSigningKey?.publicKey == upgraded.membershipKey)
     }
 
     @Test func aDamagedItemIsReportedNotReplaced() throws {

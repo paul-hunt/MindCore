@@ -3,6 +3,8 @@
 
 import CryptoKit
 import Foundation
+import LocalAuthentication
+import Security
 
 /// A device's ML-DSA-65 signing key (FIPS 204, SECURITY_DESIGN.md §2.1, §9.2): the
 /// post-quantum half of its hybrid signatures on device-list entries and
@@ -20,8 +22,13 @@ public enum DevicePostQuantumSigningKey: Sendable {
     /// is set and the enclave takes it. An enclave that can't make ML-DSA
     /// keys gets a software one, kept at the same keychain tier.
     public static func generate(preferSecureEnclave: Bool = true) throws -> DevicePostQuantumSigningKey {
+        try generate(preferSecureEnclave: preferSecureEnclave, accessControl: DeviceKeyAccess.backgroundUse)
+    }
+
+    /// `accessControl` is asked for only when the key goes in the Secure Enclave.
+    static func generate(preferSecureEnclave: Bool, accessControl: () throws -> SecAccessControl) throws -> DevicePostQuantumSigningKey {
         if preferSecureEnclave, SecureEnclave.isAvailable,
-           let key = try? SecureEnclave.MLDSA65.PrivateKey(accessControl: DeviceKeyAccess.backgroundUse()) {
+           let key = try? SecureEnclave.MLDSA65.PrivateKey(accessControl: accessControl()) {
             return .secureEnclave(key)
         }
         return .software(try MLDSA65.PrivateKey())
@@ -66,14 +73,16 @@ public enum DevicePostQuantumSigningKey: Sendable {
         return data
     }
 
-    public init(storedRepresentation data: Data) throws {
+    /// - Parameter context: for an enclave key whose use needs the device
+    ///   owner, an already evaluated context, so using it doesn't ask again.
+    public init(storedRepresentation data: Data, authenticationContext context: LAContext? = nil) throws {
         let (kind, body) = try DeviceKeyAccess.split(data)
         switch kind {
         case .software:
             self = try .derived(seed: body)
         case .secureEnclave:
             guard SecureEnclave.isAvailable else { throw MindCryptoError.secureEnclaveUnavailable }
-            guard let key = try? SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: body) else { throw MindCryptoError.invalidStoredKey }
+            guard let key = try? SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: body, authenticationContext: context) else { throw MindCryptoError.invalidStoredKey }
             self = .secureEnclave(key)
         }
     }

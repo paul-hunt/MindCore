@@ -8,6 +8,11 @@ import MindCrypto
 ///
 /// Every entry is checked against the author's own verified list before it is
 /// returned, so a device can't publish an entry other devices would reject.
+///
+/// `addDevice`, `revokeDevice` and `rotateRecovery` signed by a device need
+/// its membership key (SECURITY_DESIGN.md §4.3): an identity loaded with the
+/// owner's authentication, or `MindSyncError.membershipKeyNotLoaded`.
+/// Genesis and `rotateEpoch` use the everyday key and never need the owner.
 public enum DeviceListAuthor {
     /// The first entry of a new account's list, made by its first device when
     /// the user turns on sync. It is self-signed, carries the recovery
@@ -34,6 +39,8 @@ public enum DeviceListAuthor {
             subjectKeyAgreementPublicKey: keys.keyAgreementKey,
             subjectPostQuantumSigningPublicKey: keys.postQuantumSigningKey,
             subjectEnvelopePublicKey: keys.envelopeKey,
+            subjectMembershipSigningPublicKey: keys.membershipSigningKey,
+            subjectMembershipPostQuantumSigningPublicKey: keys.membershipPostQuantumSigningKey,
             recoverySigningPublicKey: recoverySigningKey.classical,
             recoveryPostQuantumSigningPublicKey: recoverySigningKey.postQuantum,
             epochNumber: 1,
@@ -69,6 +76,8 @@ public enum DeviceListAuthor {
                 subjectKeyAgreementPublicKey: device.keyAgreementKey,
                 subjectPostQuantumSigningPublicKey: device.postQuantumSigningKey,
                 subjectEnvelopePublicKey: device.envelopeKey,
+                subjectMembershipSigningPublicKey: device.membershipSigningKey,
+                subjectMembershipPostQuantumSigningPublicKey: device.membershipPostQuantumSigningKey,
                 signerDeviceID: signer.deviceID, timestamp: timestamp,
                 encryptedDetails: encryptedDetails, signature: Data()
             )
@@ -78,11 +87,16 @@ public enum DeviceListAuthor {
     /// Revokes a device. Follow it straight away with `rotateEpoch` (SECURITY_DESIGN.md §4.6);
     /// until then the list reports `needsEpochRotation`.
     ///
-    /// - Parameter lastAcceptedDeviceSeq: The last of its envelopes to keep;
-    ///   later ones are rejected.
+    /// - Parameters:
+    ///   - lastAcceptedDeviceSeq: The last of its envelopes to keep, as this
+    ///     device has verified it; later ones are rejected.
+    ///   - lastAcceptedEnvelopeHash: That envelope's hash
+    ///     (`SyncCheckpoint.genesisHash` when none is kept). No other
+    ///     envelope is accepted at that position.
     public static func revokeDevice(
         _ deviceID: UUID,
         lastAcceptedDeviceSeq: UInt64,
+        lastAcceptedEnvelopeHash: Data,
         in list: VerifiedDeviceList,
         signer: DeviceListSigner,
         at date: Date = .now
@@ -92,6 +106,7 @@ public enum DeviceListAuthor {
                 seq: seq, prevEntryHash: prev, action: .revokeDevice,
                 subjectDeviceID: deviceID,
                 revokedAfterDeviceSeq: lastAcceptedDeviceSeq,
+                revokedAfterEnvelopeHash: lastAcceptedEnvelopeHash,
                 signerDeviceID: signer.deviceID, timestamp: timestamp, signature: Data()
             )
         }
@@ -146,7 +161,8 @@ public enum DeviceListAuthor {
         if let recoveryKey {
             unsigned = unsigned.withRecoverySignature(try recoveryKey.signature(for: unsigned.recoveryProofContent(accountID: list.accountID)))
         }
-        let entry = unsigned.signed(try signer.key.signature(for: unsigned.signedContent(accountID: list.accountID)))
+        let key = try signer.key(for: unsigned.action)
+        let entry = unsigned.signed(try key.signature(for: unsigned.signedContent(accountID: list.accountID)))
         var next = list
         try next.append(entry)
         return (entry, next)

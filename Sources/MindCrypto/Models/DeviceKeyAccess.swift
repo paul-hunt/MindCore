@@ -17,6 +17,21 @@ enum DeviceKeyAccess {
         return access
     }
 
+    /// Secure Enclave access control for membership-signing keys
+    /// (SECURITY_DESIGN.md §2.1, §4.3): only while the device is unlocked, never
+    /// migrated, and each use needs the device owner (Face ID, Touch ID or
+    /// the device passcode). Without `userPresence` (a device with no
+    /// passcode, where there's no owner check to ask for) it's as
+    /// `backgroundUse`.
+    static func membershipUse(userPresence: Bool) throws -> SecAccessControl {
+        guard userPresence else { return try backgroundUse() }
+        var error: Unmanaged<CFError>?
+        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence], &error) else {
+            throw error!.takeRetainedValue() as Error
+        }
+        return access
+    }
+
     /// Splits a stored key into its kind and body.
     static func split(_ data: Data) throws -> (DeviceKeyKind, Data) {
         guard let first = data.first, let kind = DeviceKeyKind(rawValue: first), data.count > 1 else {

@@ -60,6 +60,14 @@ public struct KeyAccount: RawRepresentable, Hashable, Sendable {
     /// pairing starts, and replaced with the device ID.
     public static let deviceIdentity = KeyAccount(rawValue: "device-identity.v1")
 
+    /// This device's membership key (SECURITY_DESIGN.md §2.1, §4.3): the
+    /// private P-256 and ML-DSA keys that sign device-list entries changing
+    /// who's in the journal. User-presence tier, so reading it, and using an
+    /// enclave half, needs the device owner; background tier only on a
+    /// device with no passcode. Made, kept and deleted with `deviceIdentity`,
+    /// whose item holds its public half.
+    public static let deviceMembershipKey = KeyAccount(rawValue: "device-membership.v1")
+
     /// This device's sync session (SECURITY_DESIGN.md §12.3): the account ID and the
     /// access and refresh tokens, as JSON. Background tier, so sync can renew
     /// them in the background. The tokens reach ciphertext only, never keys.

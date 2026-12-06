@@ -3,6 +3,7 @@
 
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import Security
 
 /// A device's signing key (SECURITY_DESIGN.md §2.1): signs sync envelopes and
@@ -14,8 +15,13 @@ public enum DeviceSigningKey: Sendable {
     /// Generates a new key, in the Secure Enclave when `preferSecureEnclave`
     /// is set and the device has one.
     public static func generate(preferSecureEnclave: Bool = true) throws -> DeviceSigningKey {
+        try generate(preferSecureEnclave: preferSecureEnclave, accessControl: DeviceKeyAccess.backgroundUse)
+    }
+
+    /// `accessControl` is asked for only when the key goes in the Secure Enclave.
+    static func generate(preferSecureEnclave: Bool, accessControl: () throws -> SecAccessControl) throws -> DeviceSigningKey {
         if preferSecureEnclave, SecureEnclave.isAvailable {
-            return .secureEnclave(try SecureEnclave.P256.Signing.PrivateKey(accessControl: DeviceKeyAccess.backgroundUse()))
+            return .secureEnclave(try SecureEnclave.P256.Signing.PrivateKey(accessControl: accessControl()))
         }
         return .software(P256.Signing.PrivateKey())
     }
@@ -53,7 +59,9 @@ public enum DeviceSigningKey: Sendable {
         return data
     }
 
-    public init(storedRepresentation data: Data) throws {
+    /// - Parameter context: for an enclave key whose use needs the device
+    ///   owner, an already evaluated context, so using it doesn't ask again.
+    public init(storedRepresentation data: Data, authenticationContext context: LAContext? = nil) throws {
         let (kind, body) = try DeviceKeyAccess.split(data)
         switch kind {
         case .software:
@@ -61,7 +69,7 @@ public enum DeviceSigningKey: Sendable {
             self = .software(key)
         case .secureEnclave:
             guard SecureEnclave.isAvailable else { throw MindCryptoError.secureEnclaveUnavailable }
-            guard let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: body) else { throw MindCryptoError.invalidStoredKey }
+            guard let key = try? SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: body, authenticationContext: context) else { throw MindCryptoError.invalidStoredKey }
             self = .secureEnclave(key)
         }
     }

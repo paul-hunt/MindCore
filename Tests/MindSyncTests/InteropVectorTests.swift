@@ -26,7 +26,7 @@ struct InteropVectorTests {
 
         let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: a, recoverySigningKey: recovery, epoch: epoch1, details: DeviceDetails(name: "Mac", model: "Mac"))
         let addB = try DeviceListAuthor.addDevice(b.publicKeys, details: DeviceDetails(name: "iPhone", model: "iPhone"), epoch: epoch1, to: genesis.list, signer: .device(a))
-        let revokeB = try DeviceListAuthor.revokeDevice(b.deviceID, lastAcceptedDeviceSeq: 7, in: addB.list, signer: .device(a))
+        let revokeB = try DeviceListAuthor.revokeDevice(b.deviceID, lastAcceptedDeviceSeq: 7, lastAcceptedEnvelopeHash: Data(repeating: 7, count: 32), in: addB.list, signer: .device(a))
         let rotate = try DeviceListAuthor.rotateEpoch(to: .generate(number: 2), in: revokeB.list, signer: .device(a))
         let addC = try DeviceListAuthor.addDevice(c.publicKeys, details: nil, epoch: epoch1, to: rotate.list, signer: .recovery(recovery))
         let rotateRecovery = try DeviceListAuthor.rotateRecovery(to: newRecovery, in: addC.list, signer: .device(c))

@@ -62,7 +62,8 @@ struct DeviceIdentityTests {
         #expect(!other.publicKeys.hybridSigningKey.isValidSignature(try hybrid.signature(for: message), for: message))
 
         let broken = DevicePublicKeys(deviceID: keys.deviceID, signingKey: keys.signingKey, keyAgreementKey: keys.keyAgreementKey,
-                                      postQuantumSigningKey: keys.postQuantumSigningKey, envelopeKey: Data(count: 33))
+                                      postQuantumSigningKey: keys.postQuantumSigningKey, envelopeKey: Data(count: 33),
+                                      membershipSigningKey: keys.membershipSigningKey, membershipPostQuantumSigningKey: keys.membershipPostQuantumSigningKey)
         #expect(!broken.isWellFormed)
     }
 

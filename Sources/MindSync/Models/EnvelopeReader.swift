@@ -11,6 +11,11 @@ import MindCrypto
 /// the list's commitment. Only then is anything decrypted, trying each record
 /// key in turn (`RecordDomains`); then the record must belong under the key
 /// that opened it, and not be under an epoch its author knew was superseded.
+///
+/// A revoked author's envelopes are read only up to the revocation's
+/// cutoff, which names both a position and that envelope's hash
+/// (SECURITY_DESIGN.md §7.4): before it they're `.held`, at it only the
+/// named envelope is a `.record`, and past it they're rejected.
 public enum EnvelopeReader {
     /// - Parameters:
     ///   - list: this device's verified device list.
@@ -30,11 +35,14 @@ public enum EnvelopeReader {
         // Chains start at 1; position 0 would sit under every cutoff.
         guard header.deviceSeq >= 1 else { return .rejected(.invalidPosition) }
         let signingKey: Data
+        let cutoff: SyncCheckpoint?
         if let keys = list.authorizedKeys(for: header.authorDeviceID) {
             signingKey = keys.signingKey
+            cutoff = nil
         } else if let revoked = list.revoked[header.authorDeviceID] {
             guard header.deviceSeq <= revoked.lastAcceptedDeviceSeq else { return .rejected(.afterRevocation) }
             signingKey = revoked.keys.signingKey
+            cutoff = revoked.cutoff
         } else {
             return .rejected(.unknownAuthor)
         }
@@ -49,6 +57,12 @@ public enum EnvelopeReader {
         case .replay: return .replay
         case .gap(let expected): return .gap(expected: expected)
         case .fork: return .fork
+        }
+        // At a revoked author's cutoff, only the envelope the revocation
+        // names (SECURITY_DESIGN.md §7.4): its signature alone proves
+        // nothing, as the removed device can still sign.
+        if let cutoff, header.deviceSeq == cutoff.deviceSeq, hash != cutoff.envelopeHash {
+            return .rejected(.notTheCutoffEnvelope)
         }
 
         guard let keys = epoch(header.keyEpoch), keys.number == header.keyEpoch, list.confirms(keys)
@@ -69,7 +83,14 @@ public enum EnvelopeReader {
             // position with another hash is a forged or forked claim.
             return record.deviceListHead.seq > list.head.seq ? .needsNewerDeviceList : .rejected(.unreadable)
         }
-        return .record(record, checkpoint: SyncCheckpoint(authorDeviceID: header.authorDeviceID, deviceSeq: header.deviceSeq, envelopeHash: hash))
+        let checkpoint = SyncCheckpoint(authorDeviceID: header.authorDeviceID, deviceSeq: header.deviceSeq, envelopeHash: hash)
+        // Before a revoked author's cutoff, a chain the removed device made
+        // after its removal looks the same as the real one until it reaches
+        // the cutoff's hash: hold it until then.
+        if let cutoff, header.deviceSeq < cutoff.deviceSeq {
+            return .held(record, checkpoint: checkpoint)
+        }
+        return .record(record, checkpoint: checkpoint)
     }
 
     /// The plaintext and the domain whose key opened it, trying

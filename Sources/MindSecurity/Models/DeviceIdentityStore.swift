@@ -2,45 +2,82 @@
 // Copyright 2026 The milliMind Authors
 
 import Foundation
+import LocalAuthentication
 import MindCrypto
 
 /// Keeps this device's identity keys in the keychain (SECURITY_DESIGN.md §2.1, §2.7).
 ///
-/// Stored form: version (2) · length-prefixed signing key · key-agreement
-/// key · ML-DSA signing key · X-Wing envelope key, each in
-/// `storedRepresentation` form. Version 1 had only the first two; such an
-/// identity gets the post-quantum keys added the next time it's loaded
+/// Two items. `deviceIdentity`, background tier: version (3) ·
+/// length-prefixed signing key · key-agreement key · ML-DSA signing key ·
+/// X-Wing envelope key, each in `storedRepresentation` form · then the
+/// membership key's public P-256 and ML-DSA halves. And
+/// `deviceMembershipKey`, user-presence tier (background only on a device
+/// with no passcode): version (1) · the membership key's two private halves
+/// in `storedRepresentation` form, enclave halves made so each use needs the
+/// device owner too (SECURITY_DESIGN.md §4.3).
+///
+/// Background work loads the identity without the membership key and can
+/// never sign a membership change; `load(deviceID:authenticatedBy:)` adds it
+/// with a context the owner has authenticated, so one prompt covers it.
+///
+/// Version 1 had only the first two keys and version 2 no membership key;
+/// such an identity gets what it lacks the next time it's loaded
 /// (SECURITY_DESIGN.md §9).
 public struct DeviceIdentityStore: Sendable {
-    static let version: UInt8 = 2
-    static let firstVersion: UInt8 = 1
+    static let version: UInt8 = 3
+    static let membershipVersion: UInt8 = 1
     let keychain: KeychainStore
 
     public init(keychain: KeychainStore = KeychainStore()) {
         self.keychain = keychain
     }
 
-    /// This device's identity, if it has one.
+    /// This device's identity, if it has one, without the membership key's
+    /// private half. Never prompts.
     public func load(deviceID: UUID) throws -> DeviceIdentity? {
         guard let data = try keychain.read(account: .deviceIdentity) else { return nil }
-        if data.first == Self.firstVersion {
-            let identity = try Self.upgrade(data, deviceID: deviceID)
+        if data.first == 1 || data.first == 2 {
+            let identity = try upgrade(data, deviceID: deviceID)
             try keychain.replace(Self.encode(identity), account: .deviceIdentity)
-            return identity
+            return identity.withoutMembershipSigningKey
         }
         return try Self.decode(data, deviceID: deviceID)
     }
 
-    /// The existing identity, or a new one (Secure Enclave where available).
+    /// This device's identity with its membership key, for a change to the
+    /// device list (adding or removing a device, a new recovery key).
+    ///
+    /// - Parameter context: a context the device owner has already
+    ///   authenticated (`deviceOwnerAuthentication`), which reads the item
+    ///   and unlocks the enclave halves without asking again. One that
+    ///   hasn't been evaluated makes the system ask here.
+    public func load(deviceID: UUID, authenticatedBy context: LAContext) throws -> DeviceIdentity? {
+        guard let identity = try load(deviceID: deviceID) else { return nil }
+        guard let data = try keychain.read(account: .deviceMembershipKey, context: context) else { throw KeychainError.invalidItem }
+        let fields = try Self.fields(of: data, version: Self.membershipVersion, count: 2)
+        let key = HybridSigningKey(
+            classical: try DeviceSigningKey(storedRepresentation: fields[0], authenticationContext: context),
+            postQuantum: try DevicePostQuantumSigningKey(storedRepresentation: fields[1], authenticationContext: context)
+        )
+        return try identity.withMembershipSigningKey(key)
+    }
+
+    /// The existing identity, or a new one (Secure Enclave where available),
+    /// without the membership key's private half. Never prompts: making the
+    /// membership key doesn't need the owner, only using it.
     /// Safe if two callers race: the first one stored wins.
     public func loadOrCreate(deviceID: UUID, preferSecureEnclave: Bool = true) throws -> DeviceIdentity {
         if let existing = try load(deviceID: deviceID) {
             return existing
         }
-        let identity = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave)
+        let needsOwner = Self.deviceHasOwnerAuthentication
+        let identity = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, membershipNeedsOwner: needsOwner)
         do {
+            // The membership key first: an identity item is never without one.
+            try keychain.delete(account: .deviceMembershipKey)
+            try storeMembershipKey(of: identity, needsOwner: needsOwner)
             try keychain.add(Self.encode(identity), account: .deviceIdentity, tier: .background)
-            return identity
+            return identity.withoutMembershipSigningKey
         } catch KeychainError.duplicateItem {
             guard let winner = try load(deviceID: deviceID) else { throw KeychainError.invalidItem }
             return winner
@@ -50,6 +87,23 @@ public struct DeviceIdentityStore: Sendable {
     /// Forgets the identity: a new journal or an erased device starts afresh.
     public func delete() throws {
         try keychain.delete(account: .deviceIdentity)
+        try keychain.delete(account: .deviceMembershipKey)
+    }
+
+    /// Whether this device can ask for its owner (it has a passcode). One
+    /// without has no owner check to ask for, so its membership key is
+    /// background tier: anyone holding the unlocked device is its owner.
+    static var deviceHasOwnerAuthentication: Bool {
+        var error: NSError?
+        return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+    }
+
+    private func storeMembershipKey(of identity: DeviceIdentity, needsOwner: Bool) throws {
+        guard let key = identity.membershipSigningKey else { throw KeychainError.invalidItem }
+        var data = Data([Self.membershipVersion])
+        data.appendLengthPrefixed(key.classical.storedRepresentation)
+        data.appendLengthPrefixed(key.postQuantum.storedRepresentation)
+        try keychain.add(data, account: .deviceMembershipKey, protection: needsOwner ? .userPresence : .background)
     }
 
     static func encode(_ identity: DeviceIdentity) -> Data {
@@ -58,32 +112,47 @@ public struct DeviceIdentityStore: Sendable {
         data.appendLengthPrefixed(identity.keyAgreementKey.storedRepresentation)
         data.appendLengthPrefixed(identity.postQuantumSigningKey.storedRepresentation)
         data.appendLengthPrefixed(identity.envelopeKey.storedRepresentation)
+        data.appendLengthPrefixed(identity.membershipKey.classical)
+        data.appendLengthPrefixed(identity.membershipKey.postQuantum)
         return data
     }
 
     static func decode(_ data: Data, deviceID: UUID) throws -> DeviceIdentity {
-        let fields = try fields(of: data, version: version, count: 4)
+        let fields = try fields(of: data, version: version, count: 6)
+        let membershipKey = HybridPublicKey(classical: fields[4], postQuantum: fields[5])
+        guard membershipKey.isWellFormed else { throw KeychainError.invalidItem }
         return DeviceIdentity(
             deviceID: deviceID,
             signingKey: try DeviceSigningKey(storedRepresentation: fields[0]),
             keyAgreementKey: try DeviceKeyAgreementKey(storedRepresentation: fields[1]),
             postQuantumSigningKey: try DevicePostQuantumSigningKey(storedRepresentation: fields[2]),
-            envelopeKey: try DeviceEnvelopeKey(storedRepresentation: fields[3])
+            envelopeKey: try DeviceEnvelopeKey(storedRepresentation: fields[3]),
+            membershipKey: membershipKey
         )
     }
 
-    /// A version 1 identity with new post-quantum keys, the ML-DSA one in the
-    /// Secure Enclave if its P-256 keys are.
-    static func upgrade(_ data: Data, deviceID: UUID) throws -> DeviceIdentity {
-        let fields = try fields(of: data, version: firstVersion, count: 2)
+    /// A version 1 or 2 identity with the keys it lacks: post-quantum keys
+    /// (version 1) and a membership key, in the Secure Enclave if its P-256
+    /// keys are. The membership key is stored here.
+    func upgrade(_ data: Data, deviceID: UUID) throws -> DeviceIdentity {
+        let isFirst = data.first == 1
+        let fields = try Self.fields(of: data, version: isFirst ? 1 : 2, count: isFirst ? 2 : 4)
         let signing = try DeviceSigningKey(storedRepresentation: fields[0])
-        return DeviceIdentity(
+        let enclave = signing.kind == .secureEnclave
+        let needsOwner = Self.deviceHasOwnerAuthentication
+        let membership = try DeviceIdentity.generateMembershipKey(preferSecureEnclave: enclave, needsOwner: needsOwner)
+        let identity = DeviceIdentity(
             deviceID: deviceID,
             signingKey: signing,
             keyAgreementKey: try DeviceKeyAgreementKey(storedRepresentation: fields[1]),
-            postQuantumSigningKey: try .generate(preferSecureEnclave: signing.kind == .secureEnclave),
-            envelopeKey: try .generate()
+            postQuantumSigningKey: isFirst ? try .generate(preferSecureEnclave: enclave) : try DevicePostQuantumSigningKey(storedRepresentation: fields[2]),
+            envelopeKey: isFirst ? try .generate() : try DeviceEnvelopeKey(storedRepresentation: fields[3]),
+            membershipKey: membership.publicKey,
+            membershipSigningKey: membership
         )
+        try keychain.delete(account: .deviceMembershipKey)
+        try storeMembershipKey(of: identity, needsOwner: needsOwner)
+        return identity
     }
 
     static func fields(of data: Data, version: UInt8, count: Int) throws -> [Data] {

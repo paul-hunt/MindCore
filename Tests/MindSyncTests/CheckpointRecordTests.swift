@@ -79,7 +79,7 @@ struct CheckpointRecordTests {
     @Test func aRemovedDevicesCheckpointCountsOnlyFromBeforeItsRemoval() throws {
         let own = position(iPad, 2)
         let before = try CheckpointRecord.make(throughServerSeq: 12, positions: [own], list: list, identity: iPad)
-        let revoked = try DeviceListAuthor.revokeDevice(iPad.deviceID, lastAcceptedDeviceSeq: 3, in: list, signer: .device(phone)).list
+        let revoked = try DeviceListAuthor.revokeDevice(iPad.deviceID, lastAcceptedDeviceSeq: 3, lastAcceptedEnvelopeHash: Data(repeating: 7, count: 32), in: list, signer: .device(phone)).list
         #expect(before.isValid(in: revoked, header: header(after: own, by: iPad)))
         let after = try CheckpointRecord.make(throughServerSeq: 12, positions: [own], list: revoked, identity: iPad)
         #expect(!after.isValid(in: revoked, header: header(after: own, by: iPad)))
@@ -104,7 +104,7 @@ struct CheckpointRecordTests {
         // An author this device has never seen anything from.
         #expect(CheckpointAudit.withheldAuthors(claims: [position(iPad, 1)], positions: mine, list: list, selfID: mac.deviceID) == [iPad.deviceID])
         // A removed author counts only up to its cutoff.
-        let revoked = try DeviceListAuthor.revokeDevice(phone.deviceID, lastAcceptedDeviceSeq: 5, in: list, signer: .device(mac)).list
+        let revoked = try DeviceListAuthor.revokeDevice(phone.deviceID, lastAcceptedDeviceSeq: 5, lastAcceptedEnvelopeHash: Data(repeating: 7, count: 32), in: list, signer: .device(mac)).list
         #expect(CheckpointAudit.withheldAuthors(claims: [position(phone, 7)], positions: mine, list: revoked, selfID: mac.deviceID).isEmpty)
     }
 

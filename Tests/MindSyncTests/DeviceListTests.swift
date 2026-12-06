@@ -49,8 +49,11 @@ struct DeviceListTests {
     @Test func namesAreOnlyEverEncrypted() throws {
         let (entries, list) = try twoDevices()
         let json = String(decoding: try JSONEncoder().encode(entries), as: UTF8.self)
-        #expect(!json.contains("Sam"))
-        #expect(!json.contains("iPhone"))
+        // Whole names: a short word like "Sam" turns up in ~17 KB of base64 keys
+        // by chance, but nothing with a space or "’" can.
+        for name in ["Sam’s Mac", "Sam’s iPhone", "MacBook Air", "Sam\\u2019s", "\"iPhone\""] {
+            #expect(!json.contains(name))
+        }
 
         let sealed = try #require(list.devices[second.deviceID]?.encryptedDetails)
         let details = try DeviceDetails.open(sealed, accountID: accountID, deviceID: second.deviceID) { $0 == 1 ? epoch1 : nil }
@@ -117,12 +120,12 @@ struct DeviceListTests {
     @Test func onlyAuthorizedDevicesMaySign() throws {
         let (entries, list) = try twoDevices()
         // A device that isn't in the list signs an entry adding itself.
-        let outsider = DeviceListSigner(deviceID: third.deviceID, key: third.hybridSigningKey)
+        let outsider = DeviceListSigner(deviceID: third.deviceID, key: third.hybridSigningKey, membershipKey: third.membershipSigningKey)
         #expect(throws: DeviceListError.unauthorizedSigner(seq: 3)) {
             try DeviceListAuthor.addDevice(third.publicKeys, details: nil, epoch: epoch1, to: list, signer: outsider)
         }
         // An outsider claiming to be a trusted device fails the signature check.
-        let forged = DeviceListSigner(deviceID: first.deviceID, key: third.hybridSigningKey)
+        let forged = DeviceListSigner(deviceID: first.deviceID, key: third.hybridSigningKey, membershipKey: third.membershipSigningKey)
         #expect(throws: DeviceListError.badSignature(seq: 3)) {
             try DeviceListAuthor.addDevice(third.publicKeys, details: nil, epoch: epoch1, to: list, signer: forged)
         }
@@ -136,15 +139,16 @@ struct DeviceListTests {
         let (add, _) = try DeviceListAuthor.addDevice(third.publicKeys, details: nil, epoch: epoch1, to: list, signer: .device(first))
         let message = add.signedContent(accountID: accountID)
         let impostor = try HybridSigningKey.generateForTests()
-        let classicalOnly = try first.signingKey.signature(for: message) + impostor.postQuantum.signature(for: message)
-        let postQuantumOnly = try impostor.classical.signature(for: message) + first.postQuantumSigningKey.signature(for: message)
+        let membership = try #require(first.membershipSigningKey)
+        let classicalOnly = try membership.classical.signature(for: message) + impostor.postQuantum.signature(for: message)
+        let postQuantumOnly = try impostor.classical.signature(for: message) + membership.postQuantum.signature(for: message)
         for signature in [classicalOnly, postQuantumOnly, add.signature.prefix(HybridPublicKey.classicalSignatureSize)] {
             let forged = DeviceListEntry(
                 seq: add.seq, prevEntryHash: add.prevEntryHash, action: .addDevice,
                 subjectDeviceID: add.subjectDeviceID, subjectSigningPublicKey: add.subjectSigningPublicKey,
                 subjectKeyAgreementPublicKey: add.subjectKeyAgreementPublicKey,
                 subjectPostQuantumSigningPublicKey: add.subjectPostQuantumSigningPublicKey,
-                subjectEnvelopePublicKey: add.subjectEnvelopePublicKey,
+                subjectEnvelopePublicKey: add.subjectEnvelopePublicKey,                subjectMembershipSigningPublicKey: add.subjectMembershipSigningPublicKey,                subjectMembershipPostQuantumSigningPublicKey: add.subjectMembershipPostQuantumSigningPublicKey,
                 signerDeviceID: add.signerDeviceID, timestamp: add.timestamp, signature: Data(signature)
             )
             #expect(throws: DeviceListError.badSignature(seq: 3)) { try VerifiedDeviceList.verify(entries + [forged], accountID: accountID) }
@@ -161,13 +165,13 @@ struct DeviceListTests {
             subjectPostQuantumSigningPublicKey: keys.postQuantumSigningKey,
             signerDeviceID: first.deviceID, timestamp: DeviceListEntry.wholeMilliseconds(.now), signature: Data()
         )
-        let entry = unsigned.signed(try first.hybridSigningKey.signature(for: unsigned.signedContent(accountID: accountID)))
+        let entry = unsigned.signed(try #require(first.membershipSigningKey).signature(for: unsigned.signedContent(accountID: accountID)))
         #expect(throws: DeviceListError.invalidEntry(seq: 3)) { try VerifiedDeviceList.verify(entries + [entry], accountID: accountID) }
     }
 
     @Test func revocationMustBeFollowedByRotation() throws {
         let (_, list) = try twoDevices()
-        let revoke = try DeviceListAuthor.revokeDevice(second.deviceID, lastAcceptedDeviceSeq: 41, in: list, signer: .device(first))
+        let revoke = try DeviceListAuthor.revokeDevice(second.deviceID, lastAcceptedDeviceSeq: 41, lastAcceptedEnvelopeHash: Data(repeating: 7, count: 32), in: list, signer: .device(first))
         #expect(revoke.list.needsEpochRotation)
         #expect(revoke.list.authorizedKeys(for: second.deviceID) == nil)
         #expect(revoke.list.revoked[second.deviceID]?.lastAcceptedDeviceSeq == 41)
@@ -184,7 +188,7 @@ struct DeviceListTests {
 
     @Test func aRevokedDeviceCanNoLongerSignOrComeBack() throws {
         let (_, list) = try twoDevices()
-        let revoke = try DeviceListAuthor.revokeDevice(second.deviceID, lastAcceptedDeviceSeq: 1, in: list, signer: .device(first))
+        let revoke = try DeviceListAuthor.revokeDevice(second.deviceID, lastAcceptedDeviceSeq: 1, lastAcceptedEnvelopeHash: Data(repeating: 7, count: 32), in: list, signer: .device(first))
         let rotate = try DeviceListAuthor.rotateEpoch(to: .generate(number: 2), in: revoke.list, signer: .device(first))
 
         #expect(throws: DeviceListError.unauthorizedSigner(seq: 5)) {
@@ -260,7 +264,8 @@ struct DeviceListTests {
         }
         // A new ID reusing a known signing key.
         let copy = DevicePublicKeys(deviceID: UUID(), signingKey: second.publicKeys.signingKey, keyAgreementKey: third.publicKeys.keyAgreementKey,
-                                    postQuantumSigningKey: third.publicKeys.postQuantumSigningKey, envelopeKey: third.publicKeys.envelopeKey)
+                                    postQuantumSigningKey: third.publicKeys.postQuantumSigningKey, envelopeKey: third.publicKeys.envelopeKey,
+                                    membershipSigningKey: third.publicKeys.membershipSigningKey, membershipPostQuantumSigningKey: third.publicKeys.membershipPostQuantumSigningKey)
         #expect(throws: DeviceListError.invalidEntry(seq: 3)) {
             try DeviceListAuthor.addDevice(copy, details: nil, epoch: epoch1, to: list, signer: .device(first))
         }

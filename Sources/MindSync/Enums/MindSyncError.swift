@@ -10,4 +10,8 @@ public enum MindSyncError: Error, Sendable, Equatable {
     /// A sync record can be sealed only under one of
     /// `RecordDomains.sealingDomains`.
     case invalidKeyDomain
+    /// A device-list entry that changes membership needs the device's
+    /// membership key, which is loaded only with the owner's
+    /// authentication (SECURITY_DESIGN.md §4.3).
+    case membershipKeyNotLoaded
 }

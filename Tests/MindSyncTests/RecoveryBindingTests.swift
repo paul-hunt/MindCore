@@ -28,6 +28,8 @@ struct RecoveryBindingTests {
             subjectKeyAgreementPublicKey: keys.keyAgreementKey,
             subjectPostQuantumSigningPublicKey: keys.postQuantumSigningKey,
             subjectEnvelopePublicKey: keys.envelopeKey,
+            subjectMembershipSigningPublicKey: keys.membershipSigningKey,
+            subjectMembershipPostQuantumSigningPublicKey: keys.membershipPostQuantumSigningKey,
             recoverySigningPublicKey: recoveryKey.classical,
             recoveryPostQuantumSigningPublicKey: recoveryKey.postQuantum,
             epochNumber: 1, epochCommitment: epoch.commitment, sessionKeyCommitment: epoch.sessionKeyCommitment,

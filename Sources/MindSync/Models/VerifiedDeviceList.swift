@@ -96,11 +96,13 @@ public struct VerifiedDeviceList: Sendable {
         guard entry.prevEntryHash == head.entryHash else { throw .brokenLink(seq: seq) }
         guard entry.hasValidTimestamp else { throw .invalidEntry(seq: seq) }
 
-        // Who signed it, and are they allowed to?
+        // Who signed it, and are they allowed to? A device changes who's in
+        // the journal only with its membership key, which needs its owner;
+        // its everyday key, which background sync holds, can't (§4.3).
         let signerKey: HybridPublicKey
         if let signer = entry.signerDeviceID {
             guard let device = devices[signer] else { throw .unauthorizedSigner(seq: seq) }
-            signerKey = device.keys.hybridSigningKey
+            signerKey = entry.action.changesMembership ? device.keys.membershipKey : device.keys.hybridSigningKey
         } else {
             signerKey = recoverySigningKey
         }
@@ -114,6 +116,7 @@ public struct VerifiedDeviceList: Sendable {
         // Session key commitment.
         if entry.action != .rotateRecovery, entry.recoverySignature != nil { throw .invalidEntry(seq: seq) }
         if entry.action != .rotateEpoch, entry.sessionKeyCommitment != nil { throw .invalidEntry(seq: seq) }
+        if entry.action != .revokeDevice, entry.revokedAfterEnvelopeHash != nil { throw .invalidEntry(seq: seq) }
 
         var next = self
         switch entry.action {
@@ -125,19 +128,24 @@ public struct VerifiedDeviceList: Sendable {
                   !entry.hasRecoveryKey, entry.epochNumber == nil,
                   entry.epochCommitment == nil, entry.revokedAfterDeviceSeq == nil,
                   devices[keys.deviceID] == nil, revoked[keys.deviceID] == nil,
-                  !knownSigningKeys.contains(keys.signingKey)
+                  !knownSigningKeys.contains(keys.signingKey), !knownSigningKeys.contains(keys.membershipSigningKey)
             else { throw .invalidEntry(seq: seq) }
             next.devices[keys.deviceID] = AuthorizedDevice(keys: keys, addedAtSeq: seq, encryptedDetails: entry.encryptedDetails)
 
         case .revokeDevice:
+            // The cutoff names its envelope by hash too; none kept is the
+            // zero hash a chain starts from.
             guard let subject = entry.subjectDeviceID, let device = devices[subject],
                   let lastSeq = entry.revokedAfterDeviceSeq,
+                  let lastHash = entry.revokedAfterEnvelopeHash, lastHash.count == 32,
+                  (lastSeq == 0) == (lastHash == SyncCheckpoint.genesisHash),
                   entry.subjectSigningPublicKey == nil || entry.subjectSigningPublicKey == device.keys.signingKey,
                   entry.subjectKeyAgreementPublicKey == nil, entry.subjectPostQuantumSigningPublicKey == nil, entry.subjectEnvelopePublicKey == nil,
+                  entry.subjectMembershipSigningPublicKey == nil, entry.subjectMembershipPostQuantumSigningPublicKey == nil,
                   !entry.hasRecoveryKey, entry.epochNumber == nil, entry.epochCommitment == nil
             else { throw .invalidEntry(seq: seq) }
             next.devices[subject] = nil
-            next.revoked[subject] = RevokedDevice(keys: device.keys, revokedAtSeq: seq, lastAcceptedDeviceSeq: lastSeq)
+            next.revoked[subject] = RevokedDevice(keys: device.keys, revokedAtSeq: seq, lastAcceptedDeviceSeq: lastSeq, lastAcceptedEnvelopeHash: lastHash)
             next.needsEpochRotation = true
 
         case .rotateEpoch:
@@ -220,8 +228,10 @@ public struct VerifiedDeviceList: Sendable {
         guard pin.entryHash == head.entryHash else { throw .fork(seq: pin.seq) }
     }
 
-    /// Signing keys of every device ever listed, trusted or revoked.
+    /// Signing and membership keys (P-256 halves) of every device ever
+    /// listed, trusted or revoked, and the recovery key's.
     private var knownSigningKeys: Set<Data> {
-        Set(devices.values.map(\.keys.signingKey) + revoked.values.map(\.keys.signingKey) + [recoverySigningKey.classical])
+        let keys = devices.values.map(\.keys) + revoked.values.map(\.keys)
+        return Set(keys.map(\.signingKey) + keys.map(\.membershipSigningKey) + [recoverySigningKey.classical])
     }
 }

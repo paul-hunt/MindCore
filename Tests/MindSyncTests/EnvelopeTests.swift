@@ -102,7 +102,7 @@ struct EnvelopeTests {
     @Test func aRevokedDevicesLaterEnvelopesAreRejected() throws {
         let one = try EnvelopeAuthor.seal(record(), accountID: accountID, identity: mac, epoch: epoch, after: nil)
         let two = try EnvelopeAuthor.seal(record(), accountID: accountID, identity: mac, epoch: epoch, after: one.checkpoint)
-        let revoked = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 1, in: list, signer: .device(phone)).list
+        let revoked = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 1, lastAcceptedEnvelopeHash: one.checkpoint.envelopeHash, in: list, signer: .device(phone)).list
 
         if case .record = read(one.envelope, in: revoked) {} else { Issue.record("Before the cutoff should be accepted") }
         #expect(read(two.envelope, checkpoint: one.checkpoint, in: revoked) == .rejected(.afterRevocation))
@@ -121,7 +121,7 @@ struct EnvelopeTests {
     /// having written nothing) signs envelope after envelope at position 0.
     /// None is accepted, from a reader with no position for it or with one.
     @Test func positionZeroCantGetRoundACutoff() throws {
-        let revoked = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 0, in: list, signer: .device(phone)).list
+        let revoked = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 0, lastAcceptedEnvelopeHash: SyncCheckpoint.genesisHash, in: list, signer: .device(phone)).list
         var previous = SyncCheckpoint.genesisHash
         var checkpoint: SyncCheckpoint?
         for _ in 0..<5 {
@@ -143,7 +143,7 @@ struct EnvelopeTests {
 
     @Test func afterARotationOldKeysAreRefusedFromAuthorsWhoKnew() throws {
         // The Mac is removed and the keys rotated to epoch 2.
-        let revoked = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 0, in: list, signer: .device(phone)).list
+        let revoked = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 0, lastAcceptedEnvelopeHash: SyncCheckpoint.genesisHash, in: list, signer: .device(phone)).list
         let epoch2 = KeyEpoch.generate(number: 2)
         let rotated = try DeviceListAuthor.rotateEpoch(to: epoch2, in: revoked, signer: .device(phone)).list
         #expect(rotated.epochStartSeqs[2] == rotated.head.seq)
