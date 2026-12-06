@@ -49,8 +49,10 @@ struct DeviceListTests {
     @Test func namesAreOnlyEverEncrypted() throws {
         let (entries, list) = try twoDevices()
         let json = String(decoding: try JSONEncoder().encode(entries), as: UTF8.self)
-        #expect(!json.contains("Sam"))
-        #expect(!json.contains("iPhone"))
+        // Whole names: a short fragment like "Sam" turns up by chance in the base64 of the signatures.
+        for plaintext in ["Sam’s Mac", "Sam’s iPhone", "MacBook Air"] {
+            #expect(!json.contains(plaintext))
+        }
 
         let sealed = try #require(list.devices[second.deviceID]?.encryptedDetails)
         let details = try DeviceDetails.open(sealed, accountID: accountID, deviceID: second.deviceID) { $0 == 1 ? epoch1 : nil }
