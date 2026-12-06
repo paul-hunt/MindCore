@@ -18,7 +18,7 @@ These modules hold everything that decides whether your journal stays private: e
 - Devices, not the server, decide which devices belong to an account (signed, hash-chained device list). Pairing requires a QR-code scan.
 - Key rotation always generates fresh random keys; a revoked device cannot read anything written after rotation.
 - Withheld, replayed, reordered, or forged records are detectable.
-- Built for a post-quantum world: every key locked to a public key (key envelopes, the recovery envelope, backups) uses hybrid X-Wing (ML-KEM-768 + X25519) HPKE, and the device list, recovery certificate and compaction records carry hybrid ECDSA P-256 + ML-DSA-65 signatures that devices verify in full.
+- Built for a post-quantum world: every key locked to a public key (key envelopes, the recovery envelope, backups) uses hybrid X-Wing (ML-KEM-768 + X25519) HPKE, and the device list, recovery certificate, compaction records and backups carry hybrid ECDSA P-256 + ML-DSA-65 signatures that devices verify in full.
 
 See [SECURITY_DESIGN.md](SECURITY_DESIGN.md) for the full design, what the server can and cannot see, and its stated limitations.
 
@@ -28,8 +28,9 @@ MindCore must be publishable on its own at any time. `Scripts/check-boundary.sh`
 
 1. No third-party package dependencies; Apple frameworks only.
 2. No imports of milliMind's closed-source modules. Closed modules depend on MindCore, never the reverse.
-3. Only `MindAPI` may use networking APIs.
-4. Every Swift file starts with `// SPDX-License-Identifier: Apache-2.0`.
+3. Only `MindAPI` may use networking APIs, and only `URLSessionTransport` makes requests, through the certificate-pinning check.
+4. Nothing reads a URL's contents (`Data(contentsOf:)` and the like) except `Data(contentsOfLocalFile:)`, which refuses anything but a file URL.
+5. Every Swift file starts with `// SPDX-License-Identifier: Apache-2.0`.
 
 Source layout inside each module: `Models/` (types and namespaces that do work), `Enums/` (value enums and constants), `Extensions/` (extensions on framework types). One type per file.
 

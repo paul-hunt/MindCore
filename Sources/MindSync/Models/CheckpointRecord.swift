@@ -78,6 +78,15 @@ public struct CheckpointRecord: Sendable, Hashable, Codable {
     /// Whether the author of the envelope with `header` signed this, as a
     /// device this list trusted when it was signed, and its own position is
     /// the one that envelope follows on from.
+    ///
+    /// A removed device's checkpoint counts only inside an envelope at or
+    /// before its signed cutoff (`RevokedDevice.lastAcceptedDeviceSeq`):
+    /// the head it names is its own choice, so on its own it would let a
+    /// removed device sign new checkpoints at any time (security review
+    /// finding 8). `EnvelopeReader` refuses such envelopes already, and holds
+    /// those below the cutoff until the chain reaches the envelope the
+    /// revocation names by hash (`.held`); this keeps the record's own
+    /// check from relying on that.
     public func isValid(in list: VerifiedDeviceList, header: EnvelopeHeader) -> Bool {
         guard accountID == list.accountID, signerDeviceID == header.authorDeviceID, list.contains(deviceListHead),
               Set(positions.map(\.authorDeviceID)).count == positions.count,
@@ -92,7 +101,8 @@ public struct CheckpointRecord: Sendable, Hashable, Codable {
         let signingKey: HybridPublicKey
         if let keys = list.authorizedKeys(for: signerDeviceID) {
             signingKey = keys.hybridSigningKey
-        } else if let revoked = list.revoked[signerDeviceID], revoked.revokedAtSeq > deviceListHead.seq {
+        } else if let revoked = list.revoked[signerDeviceID], revoked.revokedAtSeq > deviceListHead.seq,
+                  header.deviceSeq <= revoked.lastAcceptedDeviceSeq {
             signingKey = revoked.keys.hybridSigningKey
         } else {
             return false

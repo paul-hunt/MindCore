@@ -16,9 +16,11 @@ actor FakeTransport: HTTPTransport {
         self.handler = handler
     }
 
-    nonisolated func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    /// Refuses a reply over the size limit, as `URLSessionTransport` does.
+    nonisolated func send(_ request: URLRequest, maximumResponseSize: Int) async throws -> (Data, HTTPURLResponse) {
         let index = await record(request)
         let reply = try await handler(request, index)
+        guard reply.body.utf8.count <= maximumResponseSize else { throw MindAPIError.responseTooLarge }
         let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: reply.headers)!
         return (Data(reply.body.utf8), response)
     }

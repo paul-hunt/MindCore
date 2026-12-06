@@ -85,6 +85,19 @@ struct CheckpointRecordTests {
         #expect(!after.isValid(in: revoked, header: header(after: own, by: iPad)))
     }
 
+    /// Security review 2026-12, finding 8: the removed iPad signs a new
+    /// checkpoint later, naming the head from before its removal, and puts
+    /// it in an envelope past its cutoff. The old head alone used to pass.
+    @Test func aRemovedDevicesCheckpointNamingAnOldHeadPastItsCutoffIsRefused() throws {
+        let own = position(iPad, 7)
+        let late = try CheckpointRecord.make(throughServerSeq: 500, positions: [own, position(phone, 40)], list: list, identity: iPad)
+        let revoked = try DeviceListAuthor.revokeDevice(iPad.deviceID, lastAcceptedDeviceSeq: 3, lastAcceptedEnvelopeHash: Data(repeating: 3, count: 32), in: list, signer: .device(phone)).list
+        #expect(late.deviceListHead.seq < (revoked.revoked[iPad.deviceID]?.revokedAtSeq ?? 0))
+        #expect(!late.isValid(in: revoked, header: header(after: own, by: iPad)))
+        // Still fine while the iPad is trusted.
+        #expect(late.isValid(in: list, header: header(after: own, by: iPad)))
+    }
+
     // MARK: Audit
 
     @Test func aPositionVerifiedDifferentlyIsAFork() {

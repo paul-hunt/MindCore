@@ -385,6 +385,54 @@ struct MindAPIClientTests {
         #expect(try await client(transport, store: MemoryCredentialStore(session())).pull(after: 0).cursor == UInt64(Int64.max))
     }
 
+    static func envelope(_ serverSeq: UInt64) -> String {
+        #"{"header":{"envelopeID":"\#(UUID().uuidString.lowercased())","authorDeviceID":"\#(UUID().uuidString.lowercased())","deviceSeq":1,"prevEnvelopeHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","keyEpoch":1},"ciphertext":"AQID","signature":"AQID","serverSeq":\#(serverSeq)}"#
+    }
+
+    /// Security review finding 14: a pull page has to move forward. A page
+    /// whose envelopes go backwards, repeat, sit at or before the cursor,
+    /// or outnumber the limit, or that says there's more with nothing in
+    /// it, is refused, so a loop on `hasMore` can't run for ever.
+    @Test func aPullPageThatDoesntMoveForwardIsRefused() async throws {
+        let e = Self.envelope
+        for body in [
+            #"{"envelopes":[],"cursor":10,"hasMore":true}"#,
+            #"{"envelopes":[\#(e(10))],"cursor":10,"hasMore":true}"#,
+            #"{"envelopes":[\#(e(9))],"cursor":9,"hasMore":false}"#,
+            #"{"envelopes":[\#(e(12)),\#(e(11))],"cursor":12,"hasMore":true}"#,
+            #"{"envelopes":[\#(e(11)),\#(e(11))],"cursor":11,"hasMore":true}"#,
+            #"{"envelopes":[\#(e(11)),\#(e(12))],"cursor":11,"hasMore":true}"#,
+            #"{"envelopes":[\#(e(11)),\#(e(12)),\#(e(13))],"cursor":13,"hasMore":true}"#,
+            #"{"envelopes":[\#(e(11).replacingOccurrences(of: #","serverSeq":11"#, with: ""))],"cursor":11,"hasMore":true}"#,
+        ] {
+            let transport = FakeTransport { _, _ in (200, body, [:]) }
+            let api = client(transport, store: MemoryCredentialStore(session()))
+            await #expect(throws: MindAPIError.invalidResponse, "\(body)") { _ = try await api.pull(after: 10, limit: 2) }
+        }
+        let transport = FakeTransport { _, _ in (200, #"{"envelopes":[\#(e(11)),\#(e(15))],"cursor":15,"hasMore":true}"#, [:]) }
+        let page = try await client(transport, store: MemoryCredentialStore(session())).pull(after: 10, limit: 2)
+        #expect(page.cursor == 15 && page.hasMore)
+    }
+
+    /// Security review finding 14: a response over the call's size limit is
+    /// refused; a pull page that big is asked for again with fewer envelopes.
+    @Test func anOversizedResponseIsRefusedAndAPullAsksForLess() async throws {
+        let padding = String(repeating: "A", count: Endpoint.defaultMaximumResponseSize)
+        let huge = FakeTransport { _, _ in (200, #"{"heads":[],"padding":"\#(padding)"}"#, [:]) }
+        await #expect(throws: MindAPIError.responseTooLarge) { _ = try await client(huge, store: MemoryCredentialStore(session())).heads() }
+
+        let big = String(repeating: "A", count: Endpoint.pull(after: 0, limit: 1).maximumResponseSize)
+        let transport = FakeTransport { request, _ in
+            let limit = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "limit" }!.value!
+            return limit == "200"
+                ? (200, #"{"envelopes":[],"cursor":0,"hasMore":false,"padding":"\#(big)"}"#, [:])
+                : (200, #"{"envelopes":[\#(Self.envelope(1))],"cursor":1,"hasMore":true}"#, [:])
+        }
+        let page = try await client(transport, store: MemoryCredentialStore(session())).pull(after: 0)
+        #expect(page.cursor == 1)
+        #expect(await transport.requests.map { $0.url!.query() ?? "" } == ["after=0&limit=200", "after=0&limit=25"])
+    }
+
     /// A rate limit with a long wait isn't retried: it's passed on, and calls
     /// in the same group wait without the network until it's over. Other
     /// groups carry on.
