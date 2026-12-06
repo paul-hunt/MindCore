@@ -16,7 +16,7 @@ import Foundation
 ///
 /// The account and epoch are bound in as associated data, and the envelope
 /// says nothing about who made it: a recovering device trusts the keys only
-/// after checking `KeyEpoch.commitment` against the device list.
+/// after checking both its commitments against the device list.
 public struct RecoveryEnvelope: Sendable, Hashable, Codable {
     public let accountID: UUID
     public let epochNumber: UInt32

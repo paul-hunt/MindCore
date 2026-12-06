@@ -17,7 +17,7 @@ struct PairingTests {
     init() throws {
         trusted = try .generate(deviceID: UUID(), preferSecureEnclave: false)
         newcomer = try .generate(deviceID: UUID(), preferSecureEnclave: false)
-        genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: trusted, recoverySigningKey: try HybridSigningKey.generateForTests().publicKey, epoch: epoch)
+        genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: trusted, recoverySigningKey: try HybridSigningKey.generateForTests(), epoch: epoch)
     }
 
     @Test func theCodeRoundTripsAndFitsAQRCode() throws {

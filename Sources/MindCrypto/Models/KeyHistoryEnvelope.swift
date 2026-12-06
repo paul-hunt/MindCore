@@ -11,7 +11,7 @@ import Foundation
 ///
 /// AES-256-GCM under `KeyEpoch.key(for: .keyHistory)` of `epochNumber`, with
 /// the account and epoch number bound in. A device trusts each epoch inside
-/// only after checking its commitment against the verified device list.
+/// only after checking its commitments against the verified device list.
 public struct KeyHistoryEnvelope: Sendable, Hashable, Codable {
     public let accountID: UUID
     /// The epoch whose key locks it; it holds epochs 1 to `epochNumber - 1`.

@@ -49,11 +49,12 @@ public struct KeyEpoch: Sendable {
     /// The raw Session key, for this device's strict-tier keychain item only.
     package var sessionKeyMaterial: Data? { sessionKey?.withUnsafeBytes { Data($0) } }
 
-    /// Derives the content key for a domain. Session records use the Session key
-    /// (strict tier, SECURITY_DESIGN.md §2.7); every other domain uses the root key (background tier).
+    /// Derives the content key for a domain. Session records and the Session
+    /// key's commitment use the Session key (strict tier, SECURITY_DESIGN.md §2.7);
+    /// every other domain uses the root key (background tier).
     public func key(for domain: KeyDomain) -> SymmetricKey {
         let input: SymmetricKey
-        if domain == .sessionRecords {
+        if domain == .sessionRecords || domain == .sessionKeyCommitment {
             guard let sessionKey else { preconditionFailure("Session records need the full epoch, not a background load") }
             input = sessionKey
         } else {
@@ -65,12 +66,24 @@ public struct KeyEpoch: Sendable {
     }
 
     /// A public commitment to this epoch's root key, published in the signed
-    /// `rotateEpoch` device-list entry so devices can confirm they received the
-    /// right key without the key being revealed.
+    /// genesis or `rotateEpoch` device-list entry so devices can confirm they
+    /// received the right key without the key being revealed.
     public var commitment: Data {
         var message = Data("milliMind.v1.epoch-commitment".utf8)
         message.appendBigEndian(number)
         let mac = HMAC<SHA256>.authenticationCode(for: message, using: key(for: .keyCommitment))
+        return Data(mac)
+    }
+
+    /// The same for the Session key, published beside `commitment` in the
+    /// same entry (SECURITY_DESIGN.md §2.2), so whoever hands over an epoch
+    /// can't pair the right root key with a Session key of their own. `nil`
+    /// for a background load, which has no Session key to check.
+    public var sessionKeyCommitment: Data? {
+        guard sessionKey != nil else { return nil }
+        var message = Data("milliMind.v1.session-key-commitment".utf8)
+        message.appendBigEndian(number)
+        let mac = HMAC<SHA256>.authenticationCode(for: message, using: key(for: .sessionKeyCommitment))
         return Data(mac)
     }
 }

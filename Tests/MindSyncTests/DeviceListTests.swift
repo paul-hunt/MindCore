@@ -23,7 +23,7 @@ struct DeviceListTests {
 
     /// genesis(first) → add(second)
     func twoDevices() throws -> (entries: [DeviceListEntry], list: VerifiedDeviceList) {
-        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: first, recoverySigningKey: recovery.publicKey, epoch: epoch1, details: DeviceDetails(name: "Sam’s Mac", model: "MacBook Air"))
+        let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: first, recoverySigningKey: recovery, epoch: epoch1, details: DeviceDetails(name: "Sam’s Mac", model: "MacBook Air"))
         let add = try DeviceListAuthor.addDevice(second.publicKeys, details: DeviceDetails(name: "Sam’s iPhone", model: "iPhone"), epoch: epoch1, to: genesis.list, signer: .device(first))
         return ([genesis.entry, add.entry], add.list)
     }
@@ -178,7 +178,7 @@ struct DeviceListTests {
         #expect(add.list.authorizedKeys(for: third.deviceID) == third.publicKeys)
 
         let newRecovery = try HybridSigningKey.generateForTests()
-        let rotated = try DeviceListAuthor.rotateRecovery(to: newRecovery.publicKey, in: add.list, signer: .recovery(recovery))
+        let rotated = try DeviceListAuthor.rotateRecovery(to: newRecovery, in: add.list, signer: .recovery(recovery))
         // The old recovery key stops working.
         #expect(throws: DeviceListError.badSignature(seq: 5)) {
             try DeviceListAuthor.rotateEpoch(to: .generate(number: 2), in: rotated.list, signer: .recovery(recovery))
@@ -202,7 +202,7 @@ struct DeviceListTests {
         }
 
         // The same list, extended, is fine.
-        let next = try DeviceListAuthor.rotateRecovery(to: try HybridSigningKey.generateForTests().publicKey, in: add.list, signer: .device(first))
+        let next = try DeviceListAuthor.rotateRecovery(to: try HybridSigningKey.generateForTests(), in: add.list, signer: .device(first))
         let extended = try VerifiedDeviceList.verify(entries + [add.entry, next.entry], accountID: accountID, pinnedHead: pinned)
         #expect(extended.head.seq == 4)
         #expect(extended.contains(pinned))
