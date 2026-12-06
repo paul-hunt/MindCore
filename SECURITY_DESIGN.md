@@ -576,7 +576,7 @@ Rejections (`MindSync/Enums/EnvelopeRejection.swift`) are security problems to s
 - **Reordered records:** an envelope out of order is a gap until the earlier ones arrive.
 - **Withheld records in the middle of a chain:** the next envelope shows a gap. Deletions are tombstone records in the same chain, so withholding one also leaves a gap.
 - **Two histories for one author:** a fork.
-- **Records from a revoked device after its cutoff:** rejected.
+- **Records from a revoked device after its cutoff:** rejected. The cutoff is the removing device's own verified position (section 4.6), and no envelope at position 0 is accepted from anyone, so none slips under it (section 7.2). The cutoff names a position, not an envelope (section 14).
 - **Old keys after a removal:** stale-epoch records are refused.
 
 What chains alone cannot detect is the server stopping before the **end** of a chain. Signed checkpoints address that (section 8).
