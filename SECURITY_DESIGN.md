@@ -332,12 +332,14 @@ Its own label keeps it from being taken for the entry's main signature, or the o
 
 **Every later entry** must have `seq` one more than the head and `prevEntryHash` equal to the head's hash. Then:
 
+- **Timestamp.** Every entry, genesis included, must have a timestamp whose milliseconds fit a signed 64-bit integer (`DeviceListEntry.hasValidTimestamp`), checked before the signature. One that doesn't (a server-made `1e308`, say) is `invalidEntry`; building the signed content of such an entry pins the value to the nearest end rather than stopping the process.
+
 - **Signer.** If `signerDeviceID` is set, that device must be trusted at this point (not revoked, not unknown). If it is `nil`, the current recovery signing key is the signer. Both halves of the hybrid signature must verify against the signer's keys.
 - **Pending rotation.** After a `revokeDevice`, only another `revokeDevice` or a `rotateEpoch` may follow (`DeviceListError.rotationRequired`).
 - **Extra fields.** Only `rotateRecovery` may carry a recovery proof after position 1, and only `rotateEpoch` a Session key commitment.
 - **`genesis`** is refused after position 1.
 - **`addDevice`**: a complete, well-formed set of subject keys; no recovery, epoch or revocation fields; a device ID never used before (trusted or revoked); and a P-256 signing key not used by any listed device, any revoked device or the recovery key.
-- **`revokeDevice`**: the subject is currently trusted; `revokedAfterDeviceSeq` is present (the last of its envelopes to accept); the subject signing key is absent or matches; no other key, recovery or epoch fields. The device moves to `revoked` and the list then requires a rotation.
+- **`revokeDevice`**: the subject is currently trusted; `revokedAfterDeviceSeq` is present (the last of its envelopes to accept; the app takes it from its own verified position for that device after a pull, never from the server's `heads`, section 4.6); the subject signing key is absent or matches; no other key, recovery or epoch fields. The device moves to `revoked` and the list then requires a rotation.
 - **`rotateEpoch`**: `epochNumber` is exactly the current epoch plus one, with both 32-byte commitments, and no subject, key, recovery or revocation fields. The list records the epoch's commitments and the position where it began (`epochStartSeqs`).
 - **`rotateRecovery`**: both halves of a new recovery signing key, well formed, each different from the current one, no other fields, and a valid recovery proof by the **new** key. The list records the position (`recoveryKeySeq`); until a `rotateEpoch` follows, `epochPredatesRecoveryKey` is true (section 6.5). The entry is signed by a trusted device or the old recovery key; the old key is not required to co-sign it (section 14).
 
@@ -362,7 +364,7 @@ What the words cannot rule out without state on the recovering device: a server 
 
 ### 4.6 Revocation and rotation
 
-A revocation records `revokedAfterDeviceSeq`. Envelopes from the revoked device up to that position are still accepted; later ones are rejected (section 7.4). The list then refuses anything but further revocations or a `rotateEpoch`. A rotation:
+A revocation records `revokedAfterDeviceSeq`. Envelopes from the revoked device up to that position are still accepted; later ones are rejected (section 7.4). The removing device pulls first and takes the cutoff from its own verified position for that device (a device removing itself, from its own chain position), never from the server's `GET /v1/sync/heads`, which a hostile server could answer with any number. The cutoff is still a number, not an envelope hash: a device that had verified the removed device's chain only to an earlier position accepts any envelopes the removed device signs up to the cutoff (binding the cutoff envelope's hash is not built yet, section 14). The list then refuses anything but further revocations or a `rotateEpoch`. A rotation:
 
 1. generates a fresh epoch (`KeyEpoch.generate`), held in `PendingEpochStore` until every later step is on the server;
 2. appends `rotateEpoch` with the new epoch's two commitments;
@@ -392,7 +394,7 @@ Pairing adds a device to an account. It requires a QR code scan: one device show
 | 33 | Displaying device's P-256 signing public key |
 | 33 | Displaying device's P-256 key-agreement public key |
 | 32 | One-time pairing secret, 256 bits from the system CSPRNG |
-| 8 | Expiry, `BE64` seconds since 1970 |
+| 8 | Expiry, `BE64` seconds since 1970, at most 253402300799 (the end of 9999); a code stating a later one is refused (`invalidCode`) |
 
 The QR text is `"MMPAIR:"` followed by base64url of the binary form, without padding. The lifetime is clamped to between 1 second and 5 minutes. The post-quantum public keys are too large for a QR code; they travel inside the channel (section 5.3). The pairing secret is never sent to the server.
 
@@ -537,6 +539,7 @@ Because the signature covers the ciphertext and the header, holding the shared c
 
 `MindSync/Models/EnvelopeReader.swift` checks, in this order, and decrypts nothing until the first four pass:
 
+0. **Position.** `deviceSeq` is at least 1: chains start at 1, so an envelope at 0 is refused (`invalidPosition`) before anything else. Otherwise position 0 would sit under every revocation cutoff and, from a reader with no position for the author, could repeat without end.
 1. **Author.** The author is trusted in this device's verified list, or was revoked and this envelope's `deviceSeq` is at or before the revocation cutoff. Otherwise `unknownAuthor` or `afterRevocation`.
 2. **Signature.** ECDSA by the author's listed signing key. Otherwise `badSignature`.
 3. **Chain.** `ChainVerifier` (section 7.3).
@@ -546,7 +549,7 @@ Because the signature covers the ciphertext and the header, holding the shared c
 7. **Stale epoch.** If the author had already seen a `rotateEpoch` to a newer epoch (judged from the device-list head inside the record), a record under the older epoch is refused (`staleEpoch`). After a removal, nothing new uses old keys.
 8. **Head.** The record's device-list head must be in this device's list. A head beyond this device's list means its list is behind (`needsNewerDeviceList`); a head at a known position with a different hash is refused.
 
-Rejections (`MindSync/Enums/EnvelopeRejection.swift`) are security problems to surface, never to skip quietly.
+Rejections (`MindSync/Enums/EnvelopeRejection.swift`) are security problems to surface, never to skip quietly. A record that passes every check but whose payload this app version can't decode (a known type with a value a newer app added, such as a new enum case) is not a rejection: the app skips it, like an unknown type, and history re-encryption won't compact its envelope away, so a later version can still read it.
 
 ### 7.3 Per-author chains
 
@@ -554,6 +557,7 @@ Rejections (`MindSync/Enums/EnvelopeRejection.swift`) are security problems to s
 
 | Condition | Result |
 |---|---|
+| `deviceSeq` 0, or a checkpoint at 0 | `fork`: no chain has a position 0 |
 | Same `deviceSeq` as the checkpoint, same hash | `replay`: ignore |
 | Same `deviceSeq` as the checkpoint, different hash | `fork`: security alert |
 | `deviceSeq` below the checkpoint | `replay` (history before the checkpoint is not kept here) |
@@ -813,7 +817,7 @@ The app stores `APISession` through an `APICredentialStore`; the keychain item i
 
 ### 12.4 Retries
 
-`MindAPI/Models/RetryPolicy.swift`. Standard policy: at most 3 attempts, a 0.5-second first delay doubling to at most 8 seconds, each wait half fixed and half random. Retried: network failures (not "offline" or cancellation), 5xx except 501, and short 429s, but only for endpoints that are safe to repeat (`Endpoint.isRetrySafe`: everything except the Apple exchange and sign-out). Every `POST` carries an `Idempotency-Key` (a random UUID) that stays the same across its retries.
+`MindAPI/Models/RetryPolicy.swift`. A `Retry-After` that isn't a finite, non-negative number (`nan`, `inf`, `-1`) counts as absent. Server sequence numbers (`serverSeq`, a pull's `cursor` and `compactedThrough`) and fencing tokens above `Int64.max` make the reply invalid (`invalidResponse`), since devices and the server store them as signed 64-bit integers. Standard policy: at most 3 attempts, a 0.5-second first delay doubling to at most 8 seconds, each wait half fixed and half random. Retried: network failures (not "offline" or cancellation), 5xx except 501, and short 429s, but only for endpoints that are safe to repeat (`Endpoint.isRetrySafe`: everything except the Apple exchange and sign-out). Every `POST` carries an `Idempotency-Key` (a random UUID) that stays the same across its retries.
 
 ### 12.5 Rate limits and quotas
 
@@ -883,6 +887,7 @@ The cryptographic design has **not** been independently audited (see `README.md`
 - **Forward secrecy.** The transfer channel's keys come only from the QR secret: someone who recorded the traffic and later obtained the code could decrypt it. The pairing channel's first message depends on the QR secret and the displaying device's long-term key-agreement key.
 - **Transfer code expiry** is reported by `TransferCode.isExpired`, but enforcing it is the caller's job, and the code itself carries no expiry time.
 - **Background tier.** Background-tier keys (epoch root keys, device identity keys) can be read whenever the device has been unlocked once since start-up.
+- **The revocation cutoff is a number.** `revokeDevice` names the removed device's last accepted `deviceSeq`, taken from the removing device's own verified position, not the hash of that envelope. A device that had verified the removed device's chain less far accepts whatever it signs up to the cutoff, and a reader starting from scratch can't tell the genuine envelopes at those positions from others. Binding the cutoff envelope's hash is not built yet. The same holds for an envelope the removed device pushes between the pull and the revocation: it is past the cutoff, so other devices refuse it as a security problem.
 - **Rotation protects future content only.** A revoked device keeps what it already downloaded. Old envelopes stay readable to anyone with the old keys and a copy of the server's data until compacted, and the server's own backups may keep deleted ciphertext for their retention window. Compaction depends on the server actually deleting; that cannot be verified by devices.
 - **Key history.** Any device holding the current epoch can open every earlier epoch still held in key history. This is deliberate, so later devices can read old records.
 - **The 24 words are everything.** They open the recovery envelope and every backup, and the recovery signing key may sign any device-list entry. They are also briefly stored in the keychain (background tier) while sync setup uploads, then deleted.
