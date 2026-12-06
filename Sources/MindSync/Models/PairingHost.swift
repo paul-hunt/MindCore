@@ -19,10 +19,10 @@ public struct PairingHost: Sendable {
     }
 
     /// Opens the scanner's first message and the channel for the rest.
-    public mutating func accept(_ sealed: Data, now: Date = .now) throws(PairingError) -> (channel: PairingChannel, message: Data) {
+    public mutating func accept(_ sealed: Data, now: Date = .now) throws(PairingError) -> PairingOpening {
         guard !isUsed else { throw .alreadyUsed }
-        let result = try PairingChannel.accept(sealed, for: invitation, keyAgreementKey: keyAgreementKey, now: now)
+        let opening = try PairingChannel.accept(sealed, for: invitation, keyAgreementKey: keyAgreementKey, now: now)
         isUsed = true
-        return result
+        return opening
     }
 }

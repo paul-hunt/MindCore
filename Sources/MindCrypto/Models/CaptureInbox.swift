@@ -41,7 +41,7 @@ public struct CaptureInbox: Sendable {
 
     /// Opens one capture. Needs the inbox private key, so only after unlock.
     public func open(id: UUID, with privateKey: CaptureInboxKey) throws -> CaptureRecord {
-        try CaptureSealer.open(Data(contentsOf: url(for: id)), id: id, with: privateKey)
+        try CaptureSealer.open(Data(contentsOfLocalFile: url(for: id)), id: id, with: privateKey)
     }
 
     /// Deletes a capture's file, once it is safely in the journal. Succeeds if

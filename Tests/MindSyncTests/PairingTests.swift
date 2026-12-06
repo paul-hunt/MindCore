@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
+import CryptoKit
 import Foundation
 import MindCrypto
 import Testing
@@ -74,10 +75,17 @@ struct PairingTests {
         let scanned = try PairingInvitation(text: host.invitation.text)
 
         let hello = PairingHello(device: newcomer.publicKeys, details: details)
-        var (newChannel, first) = try PairingChannel.start(scanning: scanned, firstMessage: try PairingMessage.hello(hello).encoded())
-        var (trustedChannel, opened) = try host.accept(first)
+        let start = try PairingChannel.start(scanning: scanned, firstMessage: try PairingMessage.hello(hello).encoded())
+        let first = start.message
+        var newChannel = start.channel
+        let accepted = try host.accept(first)
+        let opened = accepted.message
+        var trustedChannel = accepted.channel
         guard case .hello(let received) = try PairingMessage(decoding: opened) else { Issue.record("expected hello"); return }
         #expect(received == hello)
+        // Both screens show the same six digits.
+        #expect(newChannel.confirmationCode == trustedChannel.confirmationCode)
+        #expect(newChannel.confirmationCode.count == 6 && newChannel.confirmationCode.allSatisfy(\.isNumber))
 
         // The user confirmed "Sam’s new iPhone" and reauthenticated.
         let approval = try Pairing.approve(received, shownIn: nil, list: genesis.list, epoch: epoch, identity: trusted)
@@ -96,8 +104,12 @@ struct PairingTests {
         var host = PairingHost(identity: newcomer, role: .newDevice)
         let scanned = try PairingInvitation(text: host.invitation.text)
 
-        var (trustedChannel, first) = try PairingChannel.start(scanning: scanned, firstMessage: try PairingMessage.scanned.encoded())
-        var (newChannel, opened) = try host.accept(first)
+        let start = try PairingChannel.start(scanning: scanned, firstMessage: try PairingMessage.scanned.encoded())
+        let first = start.message
+        var trustedChannel = start.channel
+        let accepted = try host.accept(first)
+        let opened = accepted.message
+        var newChannel = accepted.channel
         #expect(try PairingMessage(decoding: opened) == .scanned)
 
         let hello = PairingHello(device: newcomer.publicKeys, details: details)
@@ -123,31 +135,73 @@ struct PairingTests {
         var host = PairingHost(identity: trusted, role: .trustedDevice)
         // Someone who knows the trusted device's public keys and request ID, but not the secret.
         let guess = PairingInvitation(requestID: host.invitation.requestID, displayerRole: .trustedDevice, displayer: PairingDisplayer(trusted.publicKeys), secret: Data(count: 32), expiresAt: host.invitation.expiresAt)
-        let (_, first) = try PairingChannel.start(scanning: guess, firstMessage: Data("hi".utf8))
-        #expect(throws: PairingError.invalidMessage) { try host.accept(first) }
+        let first = try PairingChannel.start(scanning: guess, firstMessage: Data("hi".utf8)).message
+        #expect(throws: PairingError.invalidMessage) { _ = try host.accept(first) }
         #expect(!host.isUsed)
     }
 
     @Test func theCodeWorksOnce() throws {
         var host = PairingHost(identity: trusted, role: .trustedDevice)
-        let (_, first) = try PairingChannel.start(scanning: host.invitation, firstMessage: Data("hi".utf8))
+        let first = try PairingChannel.start(scanning: host.invitation, firstMessage: Data("hi".utf8)).message
         _ = try host.accept(first)
-        #expect(throws: PairingError.alreadyUsed) { try host.accept(first) }
+        #expect(throws: PairingError.alreadyUsed) { _ = try host.accept(first) }
     }
 
     @Test func expiredCodesAreRefusedOnBothSides() throws {
         let now = Date()
         var host = PairingHost(identity: trusted, role: .trustedDevice, now: now)
         let later = now.addingTimeInterval(301)
-        #expect(throws: PairingError.expired) { try PairingChannel.start(scanning: host.invitation, firstMessage: Data(), now: later) }
-        let (_, first) = try PairingChannel.start(scanning: host.invitation, firstMessage: Data(), now: now)
-        #expect(throws: PairingError.expired) { try host.accept(first, now: later) }
+        #expect(throws: PairingError.expired) { _ = try PairingChannel.start(scanning: host.invitation, firstMessage: Data(), now: later) }
+        let first = try PairingChannel.start(scanning: host.invitation, firstMessage: Data(), now: now).message
+        #expect(throws: PairingError.expired) { _ = try host.accept(first, now: later) }
+    }
+
+    /// Security review finding 14: a code stating an expiry far ahead is
+    /// still used for no more than 5 minutes from when it was scanned.
+    @Test func theScannerCapsACodesLifetimeAtFiveMinutes() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let longLived = PairingInvitation(requestID: UUID(), displayerRole: .trustedDevice, displayer: PairingDisplayer(trusted.publicKeys),
+                                          secret: Data(count: 32), expiresAt: now.addingTimeInterval(24 * 3600))
+        let scanned = try PairingInvitation(text: longLived.text, scannedAt: now)
+        #expect(scanned.expiresAt == longLived.expiresAt)
+        #expect(scanned.usableUntil == now.addingTimeInterval(300))
+        #expect(!scanned.isExpired(at: now.addingTimeInterval(299)))
+        #expect(scanned.isExpired(at: now.addingTimeInterval(300)))
+        #expect(throws: PairingError.expired) {
+            _ = try PairingChannel.start(scanning: scanned, firstMessage: Data(), now: now.addingTimeInterval(301))
+        }
+        // An earlier stated expiry still applies.
+        let shortLived = PairingInvitation.create(displayerRole: .trustedDevice, displayer: trusted.publicKeys, lifetime: 60, now: now)
+        #expect(try PairingInvitation(text: shortLived.text, scannedAt: now).usableUntil == now.addingTimeInterval(60))
+    }
+
+    /// Security review finding 14: when the trusted device shows the code,
+    /// someone else who saw it and scans first gets a channel whose
+    /// confirmation code isn't the one on the real new device.
+    @Test func anInterlopersConfirmationCodeDiffers() throws {
+        var host = PairingHost(identity: trusted, role: .trustedDevice)
+        let interloper = try PairingChannel.start(scanning: host.invitation, firstMessage: Data("hi".utf8))
+        let real = try PairingChannel.start(scanning: host.invitation, firstMessage: Data("hi".utf8))
+        let interloperFirst = interloper.message
+        let accepted = try host.accept(interloperFirst)
+        #expect(accepted.channel.confirmationCode == interloper.channel.confirmationCode)
+        #expect(accepted.channel.confirmationCode != real.channel.confirmationCode)
+    }
+
+    @Test func confirmationCodesAreSixDigits() {
+        for _ in 0..<50 {
+            let code = PairingChannel.confirmationCode(SymmetricKey(size: .bits256))
+            #expect(code.count == 6 && code.allSatisfy { ("0"..."9").contains($0) })
+        }
+        #expect(PairingChannel.confirmationCode(SymmetricKey(data: Data(count: 32))) == PairingChannel.confirmationCode(SymmetricKey(data: Data(count: 32))))
     }
 
     @Test func messagesCannotBeReplayedReorderedOrAltered() throws {
         var host = PairingHost(identity: trusted, role: .trustedDevice)
-        var (scanner, first) = try PairingChannel.start(scanning: host.invitation, firstMessage: Data("1".utf8))
-        var (displayer, _) = try host.accept(first)
+        let start = try PairingChannel.start(scanning: host.invitation, firstMessage: Data("1".utf8))
+        let first = start.message
+        var scanner = start.channel
+        var displayer = try host.accept(first).channel
 
         // A message can't be reflected back to its sender.
         let reflected = try scanner.seal(Data("c".utf8))

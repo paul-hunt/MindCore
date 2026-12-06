@@ -28,8 +28,9 @@ MindCore must be publishable on its own at any time. `Scripts/check-boundary.sh`
 
 1. No third-party package dependencies; Apple frameworks only.
 2. No imports of milliMind's closed-source modules. Closed modules depend on MindCore, never the reverse.
-3. Only `MindAPI` may use networking APIs.
-4. Every Swift file starts with `// SPDX-License-Identifier: Apache-2.0`.
+3. Only `MindAPI` may use networking APIs, and only `URLSessionTransport` makes requests, through the certificate-pinning check.
+4. Nothing reads a URL's contents (`Data(contentsOf:)` and the like) except `Data(contentsOfLocalFile:)`, which refuses anything but a file URL.
+5. Every Swift file starts with `// SPDX-License-Identifier: Apache-2.0`.
 
 Source layout inside each module: `Models/` (types and namespaces that do work), `Enums/` (value enums and constants), `Extensions/` (extensions on framework types). One type per file.
 

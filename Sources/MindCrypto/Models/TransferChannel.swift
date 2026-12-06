@@ -4,29 +4,34 @@
 import CryptoKit
 import Foundation
 
-/// The encryption for one device-to-device transfer (SECURITY_DESIGN.md §10.2).
+/// The encryption for one connection of a device-to-device transfer
+/// (SECURITY_DESIGN.md §10.2). Made by `TransferHandshake`.
 ///
 /// Both ends derive a key for each direction from the code's secret with
-/// HKDF-SHA256 (the code's ID as salt), and seal every message with
-/// AES-256-GCM. Each message's nonce is its position in its direction, and
-/// the transfer ID and position are bound in as associated data, so a
-/// message can't be replayed, dropped, reordered or moved to another
-/// transfer. Nothing opens without the secret: a device that didn't scan
-/// the code can't send one message the other end accepts.
-public struct TransferChannel: Sendable {
+/// HKDF-SHA256, salted with the code's ID and both ends' greetings for this
+/// connection, and seal every message with AES-256-GCM. Each message's nonce
+/// is its position in its direction, and the transfer ID and position are
+/// bound in as associated data, so a message can't be replayed, dropped,
+/// reordered or moved to another transfer or another connection. Nothing
+/// opens without the secret: a device that didn't scan the code can't send
+/// one message the other end accepts.
+///
+/// Non-copyable: the positions are the nonces, so a copy that sealed again
+/// would reuse one.
+public struct TransferChannel: ~Copyable, Sendable {
     private let sendKey: SymmetricKey
     private let receiveKey: SymmetricKey
     private let id: Data
     private var sent: UInt64 = 0
     private var received: UInt64 = 0
 
-    static let salt = Data("milliMind transfer v1".utf8)
+    static let salt = Data("milliMind transfer v2".utf8)
 
-    public init(code: TransferCode, role: TransferRole) {
+    init(code: TransferCode, role: TransferRole, senderGreeting: Data, receiverGreeting: Data) {
         let master = SymmetricKey(data: code.secret)
+        let salt = Self.salt + Data(code.id.utf8) + senderGreeting + receiverGreeting
         func key(_ direction: String) -> SymmetricKey {
-            HKDF<SHA256>.deriveKey(inputKeyMaterial: master, salt: Self.salt + Data(code.id.utf8),
-                                   info: Data(direction.utf8), outputByteCount: 32)
+            HKDF<SHA256>.deriveKey(inputKeyMaterial: master, salt: salt, info: Data(direction.utf8), outputByteCount: 32)
         }
         let toReceiver = key("sender to receiver"), toSender = key("receiver to sender")
         sendKey = role == .sender ? toReceiver : toSender

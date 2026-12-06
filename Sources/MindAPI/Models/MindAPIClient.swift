@@ -243,8 +243,36 @@ public actor MindAPIClient {
         try await call(.largeObjectChunk(objectID: objectID, index: index), key: "chunk")
     }
 
+    /// Envelopes after `cursor`, at most `limit` (SECURITY_DESIGN.md §12.2).
+    /// A page longer than `Endpoint.maximumResponseSize` is asked for again
+    /// with fewer envelopes. The page is checked before it is returned: no
+    /// more envelopes than asked for, each with a `serverSeq` above the
+    /// last, all after `cursor`; the page's cursor at the last of them; and
+    /// `hasMore` only on a page that moves on. Otherwise
+    /// `MindAPIError.invalidResponse`, so a caller looping while `hasMore`
+    /// always moves forward.
     public func pull(after cursor: UInt64, limit: Int = 200) async throws -> PullPage {
-        try await call(.pull(after: cursor, limit: limit))
+        var limit = max(limit, 1)
+        while true {
+            do {
+                let page: PullPage = try await call(.pull(after: cursor, limit: limit))
+                guard Self.isWellFormed(page, after: cursor, limit: limit) else { throw MindAPIError.invalidResponse }
+                return page
+            } catch MindAPIError.responseTooLarge where limit > 1 {
+                limit = max(limit / 8, 1)
+            }
+        }
+    }
+
+    static func isWellFormed(_ page: PullPage, after cursor: UInt64, limit: Int) -> Bool {
+        guard page.envelopes.count <= limit else { return false }
+        var last = cursor
+        for envelope in page.envelopes {
+            guard let serverSeq = envelope.serverSeq, serverSeq > last else { return false }
+            last = serverSeq
+        }
+        if page.envelopes.isEmpty { return !page.hasMore }
+        return page.cursor == last
     }
 
     public func heads() async throws -> [AuthorHead] {
@@ -372,7 +400,7 @@ public actor MindAPIClient {
             let data: Data
             let response: HTTPURLResponse
             do {
-                (data, response) = try await transport.send(request)
+                (data, response) = try await transport.send(request, maximumResponseSize: endpoint.maximumResponseSize)
             } catch let error as URLError {
                 switch error.code {
                 case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:

@@ -8,7 +8,9 @@ import Foundation
 /// device and scanned by the new one, and the only thing that authenticates
 /// the link between them. It names the transfer (so the new device finds
 /// the right one on the local network) and carries a 256-bit secret both
-/// ends derive their keys from. It lasts 5 minutes and is never stored.
+/// ends derive their keys from. It lasts 5 minutes from when it was made
+/// or scanned (`isExpired`): `TransferHandshake` starts no connection after
+/// that. It is never stored.
 public struct TransferCode: Sendable, Equatable {
     /// Names the transfer on the local network; not secret.
     public let id: String
@@ -48,6 +50,8 @@ public struct TransferCode: Sendable, Equatable {
         self.init(id: String(parts[0]), secret: secret, createdAt: scannedAt)
     }
 
+    /// Whether more than 5 minutes have passed since this device made or
+    /// scanned the code.
     public func isExpired(at now: Date = .now) -> Bool {
         now.timeIntervalSince(createdAt) > Self.lifetime
     }

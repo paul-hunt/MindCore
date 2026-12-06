@@ -143,4 +143,14 @@ struct CaptureInboxTests {
     @Test func missingInboxHasNothingPending() throws {
         #expect(try inbox.pendingIDs().isEmpty)
     }
+
+    /// Security review finding 14: the one way MindCore reads a URL's
+    /// contents refuses anything but a file on this device.
+    @Test func onlyLocalFilesAreRead() throws {
+        #expect(throws: CocoaError.self) { try Data(contentsOfLocalFile: URL(string: "https://example.com/capture")!) }
+        let file = FileManager.default.temporaryDirectory.appending(path: "local-\(UUID().uuidString)")
+        try Data("here".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(try Data(contentsOfLocalFile: file) == Data("here".utf8))
+    }
 }
