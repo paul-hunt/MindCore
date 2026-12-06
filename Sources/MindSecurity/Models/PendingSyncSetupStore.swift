@@ -3,15 +3,20 @@
 
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import MindCrypto
 
 /// Holds the new recovery secret and first epoch while turning on sync
 /// uploads the genesis entry and envelopes (SECURITY_DESIGN.md §2.7, §6).
 ///
-/// The upload takes seconds, but if the app is stopped part-way it must finish
-/// with the same keys: the genesis entry already on the server commits to
-/// them. Background tier, this device only, and deleted as soon as the upload
-/// is done.
+/// The upload usually takes seconds, but if it's stopped part-way (offline,
+/// or waiting for a subscription) it must finish with the same keys: the
+/// genesis entry already on the server commits to them. That can be days,
+/// so the item is strict tier, this device only: it can't be read while the
+/// device is locked, and reading it asks for the person (setup only resumes
+/// in the foreground, with them there). On a device without a passcode,
+/// where a strict-tier item can't be stored and the tiers don't differ, it
+/// is background tier. Deleted as soon as the upload is done.
 public struct PendingSyncSetupStore: Sendable {
     private let keychain: KeychainStore
     static let version: UInt8 = 1
@@ -27,11 +32,22 @@ public struct PendingSyncSetupStore: Sendable {
         data.append(contentsOf: withUnsafeBytes(of: epoch.number.bigEndian) { Array($0) })
         data.append(epoch.rootKeyMaterial)
         data.append(session)
-        try keychain.replace(data, account: .pendingSyncSetup)
+        try keychain.delete(account: .pendingSyncSetup)
+        do {
+            try keychain.add(data, account: .pendingSyncSetup, tier: .strict)
+        } catch KeychainError.duplicateItem {
+            throw KeychainError.duplicateItem
+        } catch {
+            // No device passcode: a strict-tier item can't exist.
+            try keychain.add(data, account: .pendingSyncSetup, tier: .background)
+        }
     }
 
-    public func load() throws -> (secret: RecoverySecret, epoch: KeyEpoch)? {
-        guard let data = try keychain.read(account: .pendingSyncSetup) else { return nil }
+    /// The held secret and epoch. With a strict-tier item, `context` (one
+    /// the person has authenticated, or one that says why it's asking) is
+    /// used; without one the system asks.
+    public func load(context: LAContext? = nil) throws -> (secret: RecoverySecret, epoch: KeyEpoch)? {
+        guard let data = try keychain.read(account: .pendingSyncSetup, context: context) else { return nil }
         let bytes = [UInt8](data)
         guard bytes.count == 1 + 32 + 4 + 32 + 32, bytes[0] == Self.version,
               let secret = RecoverySecret(entropyMaterial: Data(bytes[1..<33]))
@@ -39,6 +55,11 @@ public struct PendingSyncSetupStore: Sendable {
         let number = bytes[33..<37].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
         let epoch = KeyEpoch(number: number, rootKey: SymmetricKey(data: bytes[37..<69]), sessionKey: SymmetricKey(data: bytes[69..<101]))
         return (secret, epoch)
+    }
+
+    /// Whether a setup is held, checked without asking the person.
+    public func exists() -> Bool {
+        (try? keychain.exists(account: .pendingSyncSetup)) ?? false
     }
 
     public func delete() throws {

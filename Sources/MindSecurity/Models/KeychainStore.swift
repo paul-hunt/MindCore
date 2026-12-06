@@ -148,6 +148,47 @@ public struct KeychainStore: Sendable {
         }
     }
 
+    /// The accounts of the items in this service, read without asking the
+    /// person and without reading any key. iOS lists every item; macOS
+    /// asks for authentication even to list an access-controlled item, so
+    /// there only background-tier items are certain to be listed. Callers
+    /// that must find every item also delete by name.
+    public func accounts() throws -> [KeyAccount] {
+        do {
+            return try listAccounts(accessibility: nil)
+        } catch KeychainError.interactionNotAllowed {
+            return try listAccounts(accessibility: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+        }
+    }
+
+    private func listAccounts(accessibility: CFString?) throws -> [KeyAccount] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecAttrSynchronizable as String: false,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        if let accessibility {
+            query[kSecAttrAccessible as String] = accessibility
+        }
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        query[kSecUseAuthenticationContext as String] = context
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            let items = result as? [[String: Any]] ?? []
+            return items.compactMap { ($0[kSecAttrAccount as String] as? String).map(KeyAccount.init(rawValue:)) }
+        case errSecItemNotFound:
+            return []
+        default:
+            throw KeychainError(status: status)
+        }
+    }
+
     /// Deletes every item in this service: erasing milliMind from this
     /// device. Succeeds if there were none.
     public func deleteAll() throws {
