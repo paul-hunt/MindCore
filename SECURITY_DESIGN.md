@@ -803,7 +803,7 @@ A fencing token comes from a per-account counter, so a lease granted later, for 
 - every request re-checked against the allowlist, whoever built it;
 - 20-second request timeout, 60-second resource timeout.
 
-There is no certificate pinning; the server's certificate is checked against the system's trust store.
+The server's certificate is checked against the system's trust store and, for `api.millimind.online`, must also lead to one of a set of pinned root certificate authorities (section 12.6). The transport's `ServerTrustCheck` task delegate applies this to every request; `Scripts/check-boundary.sh` fails if requests are made anywhere else or without it.
 
 ### 12.3 Sessions
 
@@ -831,6 +831,49 @@ The app stores `APISession` through an `APICredentialStore`; the keychain item i
 - `402` throws `subscriptionRequired`; `507 storage_full` throws `storageFull` and is never retried.
 
 **Server behaviour.** Requests are counted in fixed 10-minute windows per device, per account and, for the authentication calls (sign-in, token refresh and sign-out) only, per client address (kept only as a truncated keyed HMAC, for one window). Each account may store at most 200,000 envelopes and 512 MiB of ciphertext.
+
+### 12.6 Certificate pinning
+
+`MindAPI/Models/ServerTrustPolicy.swift`, `ServerTrustCheck.swift`, `SubjectPublicKeyInfo.swift`; `MindAPI/Enums/CertificatePins.swift`.
+
+**What it protects against.** A certificate for `api.millimind.online` that a public authority issued by mistake or under compulsion, or a root certificate installed on the device (a configuration profile, a "VPN" or filtering app, a network that inspects TLS). Either could otherwise stand in for the sync service. It does **not** protect against the real server or Cloudflare, which terminates TLS for the service: the server is untrusted anyway (section 13), and nothing in the design depends on TLS for confidentiality or integrity of journal content. What it adds is that tokens and metadata go only to the service, and a stand-in can't see or block sync quietly.
+
+**The check.** For a pinned host, `ServerTrustPolicy.evaluate` first runs the system's evaluation (`SecTrustEvaluateWithError`, with the host name the URL loading system set). A chain the system refuses is left to the system, and fails as it always would. A chain the system accepts is then trusted only if some certificate in the evaluated chain (`SecTrustCopyCertificateChain`) has a SubjectPublicKeyInfo whose SHA-256 is pinned; otherwise the handshake is cancelled and the transport throws `MindAPIError.untrustedServerCertificate`. That error is never retried, and while pins are in force there is no fallback to the system's evaluation alone. Hosts other than those in `APIConfiguration.allowedHosts` are not pinned.
+
+**What is pinned.** The sync service sits behind Cloudflare, whose edge certificates come from Let's Encrypt, Google Trust Services or SSL.com, with backups from Sectigo, and Cloudflare may switch among them at any time ("This list is not exhaustive"; it also discourages pinning). So the pins are the **root** public keys of all four authorities' TLS hierarchies, and of the roots that cross-sign them, never an intermediate or a leaf, which change with every renewal. In December 2026 the service's chain was leaf ← Google Trust Services WE1 ← GTS Root R4 (cross-signed by GlobalSign Root CA). Each value is the base64 SHA-256 of the root's DER SubjectPublicKeyInfo, as `openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64` prints it, computed from the authority's published certificate and checked against macOS's system roots (Let's Encrypt's Root YE and Root YR, announced for 2026, are not in Apple's store yet and are pinned ahead of time).
+
+| Authority | Root | SPKI SHA-256 (base64) | Source |
+|---|---|---|---|
+| Let's Encrypt | ISRG Root X1 | `C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=` | letsencrypt.org/certificates |
+| Let's Encrypt | ISRG Root X2 | `diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=` | letsencrypt.org/certificates |
+| Let's Encrypt | ISRG Root YE | `sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=` | letsencrypt.org/certificates (not yet in Apple's store) |
+| Let's Encrypt | ISRG Root YR | `fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=` | letsencrypt.org/certificates (not yet in Apple's store) |
+| Google Trust Services | GTS Root R1 | `hxqRlPTu1bMS/0DITB1SSu0vd4u/8l8TjPgfaAp63Gc=` | pki.goog/repository |
+| Google Trust Services | GTS Root R2 | `Vfd95BwDeSQo+NUYxVEEIlvkOlWY2SalKK1lPhzOx78=` | pki.goog/repository |
+| Google Trust Services | GTS Root R3 | `QXnt2YHvdHR3tJYmQIr0Paosp6t/nggsEGD4QJZ3Q0g=` | pki.goog/repository |
+| Google Trust Services | GTS Root R4 | `mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c=` | pki.goog/repository |
+| Google Trust Services (cross-sign) | GlobalSign Root CA | `K87oWBWM9UZfyddvDfoxL+8lpNyoUB2ptGtn0fv6G2Q=` | pki.goog/repository |
+| SSL.com | SSL.com TLS RSA Root CA 2022 | `K89VOmb1cJAN3TK6bf4ezAbJGC1mLcG2Dh97dnwr3VQ=` | ssl.com/repository |
+| SSL.com | SSL.com TLS ECC Root CA 2022 | `G/ANXI8TwJTdF+AFBM8IiIUPEv0Gf6H5LA/b9guG4yE=` | ssl.com/repository |
+| SSL.com | SSL.com Root Certification Authority RSA | `0cRTd+vc1hjNFlHcLgLCHXUeWqn80bNDH/bs9qMTSPo=` | ssl.com/repository |
+| SSL.com | SSL.com Root Certification Authority ECC | `oyD01TTXvpfBro3QSZc1vIlcMjrdLTiL/M9mLCPX+Zo=` | ssl.com/repository |
+| SSL.com (cross-sign) | SSL.com EV Root Certification Authority RSA R2 | `fNZ8JI9p2D/C+bsB3LH3rWejY9BGBDeW0JhMOiMfa7A=` | ssl.com/repository |
+| SSL.com (cross-sign) | SSL.com EV Root Certification Authority ECC | `NIdnza073SiyuN1TUa7DDGjOxc1p0nbfOCfbxPWAZGQ=` | ssl.com/repository |
+| Sectigo | USERTrust RSA Certification Authority | `x4QzPSC810K5/cMjb05Qm4k3Bw5zBn4lTdO/nEW/Td4=` | crt.sh (run by Sectigo) |
+| Sectigo | USERTrust ECC Certification Authority | `ICGRfpgmOUXIWcQ/HXPLQTkFPEFPoDyjvH7ohhQpjzs=` | crt.sh |
+| Sectigo | Sectigo Public Server Authentication Root R46 | `Douxi77vs4G+Ib/BogbTFymEYq0QSFXwSgVCaZcI09Q=` | crt.sh |
+| Sectigo | Sectigo Public Server Authentication Root E46 | `sLVjNUaFYfW7n6EtgBeEpjOlcnBdNPMrZDRF36iwBdE=` | crt.sh |
+| Sectigo (cross-sign) | AAA Certificate Services | `vRU+17BDT2iGsXvOi76E7TQMcTLXAqj0+jGPdW7L1vM=` | ssl.com/repository |
+| Sectigo | COMODO RSA Certification Authority | `grX4Ta9HpZx6tSHkmCrvpApTQGo67CYDnvprLg5yRME=` | crt.sh |
+| Sectigo | COMODO ECC Certification Authority | `58qRu/uxh4gFezqAcERupSkRYBlBAvfcw7mEjGPLnNU=` | crt.sh |
+
+The certificates themselves are in `Tests/MindAPITests/Fixtures/roots`. `CertificatePinTests` checks that every pin is the key of the published root it names and that each (but Root YE and Root YR) is in the system trust store, so a typo can't ship. SSL.com's 2022 roots are also cross-signed by SecureTrust CA, which is not pinned: the system builds the chain to the 2022 roots themselves, which every supported OS version carries.
+
+**Expiry.** Pins apply only until `CertificatePins.enforcedUntil` (2028-01-01 for the December 2026 releases), after which the system's evaluation alone decides. A build nobody updates can't be cut off from sync for good by a change of authority; it loses the extra check instead. Each release sets the date about 13 months ahead; `Scripts/check-pins.sh`, which the app's release script runs, fails with fewer than 180 days left or more than about 15 months.
+
+**Tests.** `ServerTrustPolicyTests` uses throwaway roots and leaves (`Fixtures/chains`, keys discarded): a chain to a pinned key is trusted; a chain the system accepts to another root is refused, including by the production policy; after the expiry, and for other hosts, the system decides; a chain the system refuses is left to it. With `MINDCORE_NETWORK_TESTS=1`, two more tests connect to the real service: it passes the production pins, and a policy pinned to a test root only refuses it with `untrustedServerCertificate`.
+
+**What the app shows.** A refusal pauses sync with a calm message (nothing was sent, the journal is safe on the device, networks that inspect secure connections can cause it), not a security alert or a generic network failure. Sync carries on by itself once a connection checks out.
 
 ## 13. What the server can and cannot see
 
@@ -899,7 +942,7 @@ The cryptographic design has **not** been independently audited (see `README.md`
 - **The 24 words are everything.** They open the recovery envelope and every backup, and the recovery signing key may sign any device-list entry. They are also stored in the keychain (strict tier where the device has a passcode) until sync setup has uploaded them, then deleted. That is usually seconds; an upload stopped part-way keeps them until setup finishes.
 - **Backup headers are not encrypted.** A backup reveals its creation time, account ID (if synced), record count, epoch numbers and recovery public key. The same recovery public key links all of one person's backups. Backup contents are not padded, so file size reflects content size.
 - **Random nonces.** Envelope sealing uses random 96-bit nonces under a per-epoch key. This is safe only while the number of messages sealed under one epoch key stays far below the usual limit of 2³² per key.
-- **No certificate pinning.** MindAPI relies on the system's TLS trust store.
+- **Certificate pinning is to authorities, not to the service.** The pins (section 12.6) are the roots of every authority Cloudflare may use, so a certificate any of them issues for `api.millimind.online` is accepted, and Cloudflare itself is trusted with TLS. Pins expire with each build (about 13 months after its release), after which only the system's trust store applies. If Cloudflare moves to an authority that isn't pinned, builds still enforcing pins can't sync until updated or until their pins expire. Pinning to a certificate the service uploads to Cloudflare itself would be narrower, but isn't done.
 - **Passcode guess limiting.** MindSecurity binds keys to an application password through the keychain. MindCore makes no claim about how many guesses the system allows.
 - **Session space needs a device passcode.** Its key is strict tier and cannot be stored without one.
 - **The app binary.** MindCore being open does not prove that a given app build contains this code. Each milliMind release records, in a release manifest published with the app's release tag, the MindCore commit it was built from and a SHA-256 of MindCore's tracked files, which anyone can recompute from a checkout of this repository at that commit:
@@ -977,6 +1020,7 @@ These strings are part of the formats. Changing one would make existing data unr
 | Job key | 32 bytes | `JobKey.swift` |
 | Access-token renewal margin | 60 seconds | `MindAPIClient.swift` |
 | Retry policy | 3 attempts, 0.5 s doubling to 8 s | `RetryPolicy.swift` |
+| Certificate pins | 22 root SPKI SHA-256 values, enforced until 2028-01-01 | `CertificatePins.swift` |
 
 ## Checking this document
 
@@ -985,6 +1029,7 @@ swift build
 swift test
 Scripts/test-keychain.sh
 Scripts/check-boundary.sh
+Scripts/check-pins.sh     # before a release: the certificate pins' expiry
 ```
 
 The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half, and a genesis entry a server made from public values, which the recovery proof refuses), epoch commitments to both keys, chain checks, record keys (each domain's round trip, no key opening another's records, records under the wrong key refused, the transition), checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSecurityTests` also covers §2.7's keychain rules against a real keychain: adding never overwrites, background items' accessibility and that nothing syncs, strict items' access control, checking for an item without a prompt, listing items, the device identity item (§2.1), the Session space key with and without the app passcode (§2.5), which epoch key items are kept and that deleting leaves none behind, and the held recovery secret's strict tier. Those suites need the data protection keychain, which an unsigned `swift test` bundle can't use, so they skip themselves there; `Scripts/test-keychain.sh` runs them hosted by `TestHost/KeychainTestHost` on an iOS Simulator (signed locally, no developer team), where a missing keychain fails the run instead. The Simulator doesn't enforce access control, so refusing a strict item without authentication is checked only on a device with a passcode. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.

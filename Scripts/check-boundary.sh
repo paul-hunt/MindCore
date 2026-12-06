@@ -9,6 +9,8 @@
 #   4. Every Swift file carries the SPDX licence header.
 #   5. The keychain test host (TestHost/) uses only this repository: no remote
 #      packages, no paths outside it, and SwiftUI as its only extra import.
+#   6. Requests are made only in URLSessionTransport, each through the
+#      certificate-pinning task delegate (SECURITY_DESIGN.md §12.6).
 set -eu
 cd "$(dirname "$0")/.."
 fail=0
@@ -41,6 +43,18 @@ fi
 
 if grep -rnE 'URLSession|NWConnection|import Network|CFStream|getaddrinfo|socket\(' Sources --include='*.swift' | grep -v '^Sources/MindAPI/'; then
     echo "error: networking is only allowed in Sources/MindAPI." >&2
+    fail=1
+fi
+
+transport=Sources/MindAPI/Models/URLSessionTransport.swift
+if ! grep -q 'ServerTrustCheck(policy: trustPolicy)' "$transport" \
+    || ! grep -q 'session.data(for: request, delegate: check)' "$transport"; then
+    echo "error: every request must go through the certificate-pinning task delegate (ServerTrustCheck) in $transport." >&2
+    fail=1
+fi
+if grep -rnE 'URLSession\(|URLSession\.shared|dataTask|uploadTask|downloadTask|webSocketTask|streamTask|\.data\(for|\.data\(from|\.bytes\(|\.upload\(|\.download\(' Sources --include='*.swift' \
+    | grep -v "^$transport:"; then
+    echo "error: requests may only be made in $transport, where certificate pins apply." >&2
     fail=1
 fi
 

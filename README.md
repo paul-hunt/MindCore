@@ -40,6 +40,7 @@ swift build
 swift test
 Scripts/test-keychain.sh
 Scripts/check-boundary.sh
+Scripts/check-pins.sh     # before a release: the certificate pins' expiry
 ```
 
 `swift test` skips MindSecurity's keychain suites: the data protection keychain only works for a signed app, and a package's test bundle isn't one. `Scripts/test-keychain.sh` runs the same tests (`Tests/MindSecurityTests`) hosted by `TestHost/KeychainTestHost`, an empty iOS app signed locally, on a Simulator it creates for the run and deletes afterwards. No Apple developer account or team is needed. The Simulator doesn't enforce keychain access control, so the one test that checks a strict-tier item refuses to open without authentication is skipped there; it runs only on a device with a passcode.

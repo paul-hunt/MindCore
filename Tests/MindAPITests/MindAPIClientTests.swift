@@ -313,6 +313,15 @@ struct MindAPIClientTests {
         #expect(await transport.requests.count == 1)
     }
 
+    /// A server that doesn't lead to a pinned root isn't tried again: a
+    /// distinct error, after one attempt (SECURITY_DESIGN.md §12.6).
+    @Test func anUntrustedServerFailsAtOnce() async throws {
+        let transport = FakeTransport { _, _ in throw MindAPIError.untrustedServerCertificate }
+        let api = client(transport, store: MemoryCredentialStore(session()))
+        await #expect(throws: MindAPIError.untrustedServerCertificate) { try await api.heads() }
+        #expect(await transport.requests.count == 1)
+    }
+
     @Test func offlineFailsAtOnce() async throws {
         let transport = FakeTransport { _, _ in throw URLError(.notConnectedToInternet) }
         let api = client(transport, store: MemoryCredentialStore(session()))

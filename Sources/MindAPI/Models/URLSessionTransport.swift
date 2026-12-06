@@ -6,12 +6,15 @@ import Foundation
 /// The only networking in milliMind (SECURITY_DESIGN.md §12.2).
 ///
 /// An ephemeral session: no cookies, cache or stored credentials. TLS 1.3,
-/// no redirects, and every request is checked against the allowlist again
-/// here, whoever built it.
+/// no redirects, the sync service's certificate chain must lead to a pinned
+/// root (§12.6, `ServerTrustCheck` on every request), and every request is
+/// checked against the allowlist again here, whoever built it.
 public final class URLSessionTransport: HTTPTransport {
     private let session: URLSession
+    private let trustPolicy: ServerTrustPolicy
 
-    public init(timeout: TimeInterval = 20) {
+    public init(timeout: TimeInterval = 20, trustPolicy: ServerTrustPolicy = .production) {
+        self.trustPolicy = trustPolicy
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
@@ -33,7 +36,16 @@ public final class URLSessionTransport: HTTPTransport {
         guard let url = request.url, APIConfiguration.isAllowed(url) else {
             throw MindAPIError.disallowedHost
         }
-        let (data, response) = try await session.data(for: request)
+        let check = ServerTrustCheck(policy: trustPolicy)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request, delegate: check)
+        } catch {
+            // Refusing the server cancels the request; say why instead.
+            if check.refusedServer { throw MindAPIError.untrustedServerCertificate }
+            throw error
+        }
         guard let http = response as? HTTPURLResponse else {
             throw MindAPIError.invalidResponse
         }

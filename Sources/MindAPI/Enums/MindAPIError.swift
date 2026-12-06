@@ -28,6 +28,11 @@ public enum MindAPIError: Error, Sendable, Equatable {
     case storageFull
     /// The server refused the call. `code` is its `{"error": code}`.
     case server(status: Int, code: String)
+    /// The server's certificate chain is valid for the system but doesn't
+    /// lead to one of the pinned certificate authorities (§12.6): something
+    /// on the network, or a root installed on the device, is standing in
+    /// for the sync service. Not retried; nothing was sent.
+    case untrustedServerCertificate
     /// The response wasn't what this endpoint returns.
     case invalidResponse
 }

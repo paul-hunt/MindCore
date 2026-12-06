@@ -32,7 +32,7 @@ let package = Package(
         .testTarget(name: "MindCryptoTests", dependencies: ["MindCrypto"]),
         .testTarget(name: "MindSecurityTests", dependencies: ["MindSecurity", "MindCrypto"]),
         .testTarget(name: "MindSyncTests", dependencies: ["MindSync"]),
-        .testTarget(name: "MindAPITests", dependencies: ["MindAPI"]),
+        .testTarget(name: "MindAPITests", dependencies: ["MindAPI"], resources: [.copy("Fixtures")]),
     ],
     swiftLanguageModes: [.v6]
 )
