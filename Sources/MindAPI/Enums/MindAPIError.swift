@@ -2,6 +2,7 @@
 // Copyright 2026 The milliMind Authors
 
 import Foundation
+import MindSync
 
 /// Errors raised by MindAPI.
 public enum MindAPIError: Error, Sendable, Equatable {
@@ -17,6 +18,12 @@ public enum MindAPIError: Error, Sendable, Equatable {
     case offline
     /// The service couldn't be reached, even after retrying.
     case network
+    /// Signing in, the server said the list removed this device. That's its
+    /// word only: `deviceList` is the account's whole list as it served it,
+    /// to verify against the head this device pinned and look for a signed
+    /// removal of it before acting on it (SECURITY_DESIGN.md §12.3). No
+    /// session is kept.
+    case deviceRevoked(accountID: UUID, deviceList: [DeviceListEntry])
     /// The call needs an active subscription (HTTP 402).
     case subscriptionRequired
     /// The service asked this device to slow down (HTTP 429). `retryAfter`
