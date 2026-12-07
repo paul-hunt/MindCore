@@ -761,9 +761,16 @@ Version 3 is version 2's encryption with the version bound in. Version 4 is vers
 - `secret`: 32 random bytes.
 - Lifetime: 5 minutes, measured on each device from when it made or scanned the code, since the two clocks need not agree (`isExpired`). No connection starts after that: `TransferHandshake` throws `transferCodeExpired`. A connection already open carries on. The code is never stored.
 
-**Greetings.** Every connection starts with a greeting from each end, before anything sealed: 32 fresh random bytes from the system CSPRNG, sent as they are (`TransferHandshake`, `MindCrypto/Models/TransferHandshake.swift`). Each end makes a new one for every connection. A greeting that isn't 32 bytes, or is the end's own sent back, is refused (`transferRejected`). `TransferHandshake` is non-copyable and is consumed when it makes the channel, so a greeting serves one connection.
+**Greetings.** Every connection starts with a greeting from each end, before anything sealed: 32 fresh random bytes from the system CSPRNG (`TransferHandshake`, `MindCrypto/Models/TransferHandshake.swift`). Each end makes a new one for every connection. They are exchanged in two steps:
 
-**Channel.** Both ends derive one key per direction with HKDF-SHA256: input key material the secret, salt `"milliMind transfer v2" ‖ id ‖ sender's greeting ‖ receiver's greeting`, info `"sender to receiver"` or `"receiver to sender"`, 32 bytes. Each message is sealed with AES-256-GCM:
+1. Each end sends its commitment, `SHA-256("milliMind transfer commitment v1" ‖ id ‖ role ‖ greeting)` with role `0x01` for the sender and `0x02` for the receiver, and reads the other's.
+2. Only after the other end's commitment has arrived does an end get its greeting to send (`greeting(afterPeerCommitment:)`); it then reads the other's greeting, which must match the commitment received.
+
+A commitment or greeting that isn't 32 bytes, is the end's own sent back, or a greeting that doesn't match its commitment, is refused (`transferRejected`), and no channel is made before the other end's commitment. `TransferHandshake` is non-copyable and is consumed when it makes the channel, so a greeting serves one connection.
+
+**Confirmation code.** Both ends derive six digits from the same inputs as the keys: HKDF-SHA256 with the secret, the same salt, info `"milliMind transfer confirmation code v1"`, 8 bytes read as a big-endian integer, modulo 1,000,000, zero-padded (`TransferChannel.confirmationCode`). The app shows them on both screens, and each device asks the person to confirm before any journal data is sent. The QR secret alone doesn't say which device connected: anyone who saw the code holds it. The digits do, because they depend on this connection's greetings. A second device that connects instead shows nothing on the person's other device, or different digits; someone between the two devices, holding the code, runs two connections whose digits match only by chance, because the commitments bind each greeting before the other end's is seen (one in a million per attempt).
+
+**Channel.** Both ends derive one key per direction with HKDF-SHA256: input key material the secret, salt `"milliMind transfer v3" ‖ id ‖ sender's greeting ‖ receiver's greeting`, info `"sender to receiver"` or `"receiver to sender"`, 32 bytes. Each message is sealed with AES-256-GCM:
 
 ```
 nonce = 4 zero bytes ‖ BE64(position);  associated data = id ‖ BE64(position);  wire = ciphertext ‖ tag
@@ -961,6 +968,7 @@ The cryptographic design has **not** been independently audited (see `README.md`
 - **First verification.** A device verifying a device list with no pinned head trusts the genesis entry it is given, unless the caller anchors it (the pairing `welcome` head, or the recovery key from the words, whose recovery proof shows the words made that list). A recovering device can still be shown a genuine but older list, cut short, with its matching recovery envelope (section 4.4).
 - **Pairing proof of possession.** The `hello` is not signed with the new device's keys; it is authenticated by the channel (section 5.4). The name and model shown for approval are what the new device claims. When the trusted device shows the code, the six-digit confirmation code is what tells the person the right device scanned it; it protects only if they compare it, and it can be matched by an attacker who can try about a million first messages after seeing the genuine device's digits (section 5.4).
 - **Forward secrecy.** The transfer channel's keys come only from the QR secret and the two greetings, which are sent in the clear: someone who recorded the traffic and later obtained the code could decrypt it. The pairing channel's first message depends on the QR secret and the displaying device's long-term key-agreement key.
+- **Transfer confirmation code.** Anyone who saw the transfer QR code holds the whole secret. What tells the person that the device that connected is the one in their hand is the six-digit confirmation code both screens show (section 10.2); it protects only if they compare it. Someone between the two devices matches it by chance one time in a million per attempt, since the commitments stop them choosing a greeting after seeing the other end's.
 - **Transfer code expiry** is counted on each device from when it made or scanned the code, since the code itself carries no expiry time. A connection opened in time carries on past it.
 - **Background tier.** Background-tier keys (epoch root keys, device identity keys) can be read whenever the device has been unlocked once since start-up.
 - **An envelope pushed during a removal is lost.** One the removed device pushed after the removing device's last pull, but before the revocation, is past the cutoff: no device applies it, and nobody is told (section 4.6).
@@ -1021,7 +1029,9 @@ These strings are part of the formats. Changing one would make existing data unr
 | `milliMind.v1.backup-maker` | Backup maker signed content (version 4) | `JournalBackup.swift` |
 | `MMCI`, `milliMind capture inbox v2`, `milliMind capture inbox v1` | Capture file magic and HPKE info | `CaptureSealer.swift` |
 | `millimind-transfer:1:` | Transfer QR prefix | `TransferCode.swift` |
-| `milliMind transfer v2`, `sender to receiver`, `receiver to sender` | Transfer HKDF salt prefix (before the ID and both greetings; `v1`, without greetings, before December 2026) and info | `TransferChannel.swift` |
+| `milliMind transfer v3`, `sender to receiver`, `receiver to sender` | Transfer HKDF salt prefix (before the ID and both greetings; `v2` without commitments, and `v1` without greetings, earlier in December 2026) and info | `TransferChannel.swift` |
+| `milliMind transfer commitment v1` | Transfer greeting commitment (section 10.2) | `TransferHandshake.swift` |
+| `milliMind transfer confirmation code v1` | Transfer confirmation code (section 10.2) | `TransferChannel.swift` |
 | `MMP`, `MMPAIR:` | Pairing QR magic and text prefix | `PairingInvitation.swift` |
 | `milliMind pairing v1` | Pairing HPKE info | `PairingChannel.swift` |
 | `milliMind pairing channel v1` | Pairing HPKE export context | `PairingChannel.swift` |

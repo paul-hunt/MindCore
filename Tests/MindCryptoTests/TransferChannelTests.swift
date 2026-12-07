@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 The milliMind Authors
 
+import CryptoKit
 import Foundation
 import Testing
 @testable import MindCrypto
@@ -33,19 +34,24 @@ struct TransferChannelTests {
     }
 
     /// One connection's two ends, as two devices make them: each sends its
-    /// greeting, then derives the channel from the other's.
+    /// commitment, then its greeting, then derives the channel from the
+    /// other's.
     struct Connection: ~Copyable {
         var sender: TransferChannel
         var receiver: TransferChannel
         let senderGreeting: Data
         let receiverGreeting: Data
+        let receiverCommitment: Data
 
         init(_ code: TransferCode, receiverCode: TransferCode? = nil) throws {
-            let sending = TransferHandshake(code: code, role: .sender)
-            let receiving = TransferHandshake(code: receiverCode ?? code, role: .receiver)
-            let senderGreeting = sending.greeting, receiverGreeting = receiving.greeting
+            var sending = TransferHandshake(code: code, role: .sender)
+            var receiving = TransferHandshake(code: receiverCode ?? code, role: .receiver)
+            let senderCommitment = sending.commitment, receiverCommitment = receiving.commitment
+            let senderGreeting = try sending.greeting(afterPeerCommitment: receiverCommitment)
+            let receiverGreeting = try receiving.greeting(afterPeerCommitment: senderCommitment)
             let sender = try sending.channel(peerGreeting: receiverGreeting)
             let receiver = try receiving.channel(peerGreeting: senderGreeting)
+            self.receiverCommitment = receiverCommitment
             self.sender = sender
             self.receiver = receiver
             self.senderGreeting = senderGreeting
@@ -75,10 +81,64 @@ struct TransferChannelTests {
         var link = try Connection(code, receiverCode: TransferCode(id: code.id, secret: TransferCode.generate().secret))
         let forged = try link.receiver.seal(Data("hello".utf8))
         #expect(throws: MindCryptoError.transferRejected) { try link.sender.open(forged) }
-        // Nor with the right secret but another transfer's ID.
-        var otherID = try Connection(code, receiverCode: TransferCode(id: "zzzzzzzz", secret: code.secret))
-        let moved = try otherID.receiver.seal(Data("hello".utf8))
-        #expect(throws: MindCryptoError.transferRejected) { try otherID.sender.open(moved) }
+        // Nor with the right secret but another transfer's ID: its
+        // commitments name another transfer, so no channel starts.
+        #expect(throws: MindCryptoError.transferRejected) {
+            _ = try Connection(code, receiverCode: TransferCode(id: "zzzzzzzz", secret: code.secret))
+        }
+    }
+
+    /// Security review (server and app) finding 10: both ends of one
+    /// connection show the same six digits, and another connection under
+    /// the same code (someone else who saw it) shows different ones.
+    @Test func bothEndsShowTheSameConfirmationCodeAndOtherConnectionsDont() throws {
+        let code = TransferCode.generate()
+        let link = try Connection(code, receiverCode: try TransferCode(payload: code.payload))
+        #expect(link.sender.confirmationCode == link.receiver.confirmationCode)
+        #expect(link.sender.confirmationCode.count == 6)
+        #expect(link.sender.confirmationCode.allSatisfy { $0.isNumber })
+        var codes: Set<String> = []
+        for _ in 0..<20 { codes.insert(try Connection(code).sender.confirmationCode) }
+        #expect(codes.count > 15)
+        #expect(TransferChannel.sixDigits(SymmetricKey(data: Data(count: 8))) == "000000")
+    }
+
+    /// Someone who holds the code and sits between the two devices can't
+    /// pick a greeting after seeing the other end's: each end's greeting has
+    /// to match the commitment it sent first, and the greeting isn't given
+    /// out before the other end's commitment arrives.
+    @Test func aGreetingThatDoesntMatchItsCommitmentIsRefused() throws {
+        let code = TransferCode.generate()
+        var sending = TransferHandshake(code: code, role: .sender)
+        var receiving = TransferHandshake(code: code, role: .receiver)
+        _ = try receiving.greeting(afterPeerCommitment: sending.commitment)
+        _ = try sending.greeting(afterPeerCommitment: receiving.commitment)
+        // A greeting chosen afterwards, not the one committed to.
+        let chosen = Data(repeating: 9, count: 32)
+        do {
+            _ = try sending.channel(peerGreeting: chosen)
+            Issue.record("A greeting that doesn't match its commitment made a channel")
+        } catch {
+            #expect(error == .transferRejected)
+        }
+
+        // No channel before the other end has committed.
+        let early = TransferHandshake(code: code, role: .sender)
+        do {
+            _ = try early.channel(peerGreeting: chosen)
+            Issue.record("A channel started before the other end committed")
+        } catch {
+            #expect(error == .transferRejected)
+        }
+
+        // A commitment can't be swapped once given, nor be this end's own.
+        var twice = TransferHandshake(code: code, role: .sender)
+        _ = try twice.greeting(afterPeerCommitment: Data(repeating: 1, count: 32))
+        #expect(throws: MindCryptoError.transferRejected) { _ = try twice.greeting(afterPeerCommitment: Data(repeating: 2, count: 32)) }
+        var reflected = TransferHandshake(code: code, role: .sender)
+        let own = reflected.commitment
+        #expect(throws: MindCryptoError.transferRejected) { _ = try reflected.greeting(afterPeerCommitment: own) }
+        #expect(throws: MindCryptoError.transferRejected) { _ = try reflected.greeting(afterPeerCommitment: Data(count: 31)) }
     }
 
     @Test func alteredReplayedOrReorderedMessagesAreRejected() throws {
@@ -110,8 +170,11 @@ struct TransferChannelTests {
         let recordedHello = try genuine.receiver.seal(Data("hello from the new device".utf8))
         #expect(try genuine.sender.open(recordedHello) == Data("hello from the new device".utf8))
 
-        // The replay: the recorded greeting, then the recorded first message.
-        var listening = try TransferHandshake(code: code, role: .sender).channel(peerGreeting: genuine.receiverGreeting)
+        // The replay: the recorded commitment and greeting, then the
+        // recorded first message.
+        var handshake = TransferHandshake(code: code, role: .sender)
+        _ = try handshake.greeting(afterPeerCommitment: genuine.receiverCommitment)
+        var listening = try handshake.channel(peerGreeting: genuine.receiverGreeting)
         #expect(throws: MindCryptoError.transferRejected) { try listening.open(recordedHello) }
     }
 
@@ -133,11 +196,13 @@ struct TransferChannelTests {
     @Test func aBadGreetingIsRefused() throws {
         let code = TransferCode.generate()
         #expect(throws: MindCryptoError.transferRejected) {
-            _ = try TransferHandshake(code: code, role: .sender).channel(peerGreeting: Data(count: 31))
+            _ = try committed(code, .sender, to: Data(count: 31)).channel(peerGreeting: Data(count: 31))
         }
         let own = Data(repeating: 7, count: 32)
         #expect(throws: MindCryptoError.transferRejected) {
-            _ = try TransferHandshake(code: code, role: .receiver, greeting: own).channel(peerGreeting: own)
+            var handshake = TransferHandshake(code: code, role: .receiver, greeting: own)
+            _ = try handshake.greeting(afterPeerCommitment: TransferHandshake.commitment(to: own, code: code, role: .sender))
+            _ = try handshake.channel(peerGreeting: own)
         }
     }
 
@@ -146,13 +211,22 @@ struct TransferChannelTests {
     @Test func anExpiredCodeStartsNoConnection() throws {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         let code = TransferCode.generate(now: start)
-        let peer = TransferHandshake(code: code, role: .receiver).greeting
-        _ = try TransferHandshake(code: code, role: .sender).channel(peerGreeting: peer, now: start.addingTimeInterval(299))
+        let peer = Data(repeating: 3, count: 32)
+        _ = try committed(code, .sender, to: peer).channel(peerGreeting: peer, now: start.addingTimeInterval(299))
         #expect(throws: MindCryptoError.transferCodeExpired) {
-            _ = try TransferHandshake(code: code, role: .sender).channel(peerGreeting: peer, now: start.addingTimeInterval(301))
+            _ = try committed(code, .sender, to: peer).channel(peerGreeting: peer, now: start.addingTimeInterval(301))
         }
         let scanned = try TransferCode(payload: code.payload, scannedAt: start.addingTimeInterval(200))
-        _ = try TransferHandshake(code: scanned, role: .receiver).channel(peerGreeting: peer, now: start.addingTimeInterval(450))
+        _ = try committed(scanned, .receiver, to: peer).channel(peerGreeting: peer, now: start.addingTimeInterval(450))
+    }
+
+    /// A handshake that has had the other end's commitment to `peerGreeting`.
+    func committed(_ code: TransferCode, _ role: TransferRole, to peerGreeting: Data) throws -> TransferHandshake {
+        var handshake = TransferHandshake(code: code, role: role)
+        _ = try handshake.greeting(afterPeerCommitment: TransferHandshake.commitment(
+            to: peerGreeting, code: code, role: role == .sender ? .receiver : .sender
+        ))
+        return handshake
     }
 
     @Test func framesSplitAStreamBackIntoMessages() throws {
