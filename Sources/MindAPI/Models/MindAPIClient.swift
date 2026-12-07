@@ -15,6 +15,12 @@ import MindSync
 /// - **Session ends.** When the server refuses the refresh token, or says
 ///   this device was removed, the stored session is deleted and calls throw
 ///   `.sessionEnded` until the person signs in again.
+/// - **Device proof.** Signing in proves the Apple Account, not a device.
+///   When the server asks a session that names a listed device to prove it
+///   (`403 device_proof_required`), the client signs a server challenge with
+///   the device's everyday key from `sessionKeys`, takes the proven session
+///   it gets back, and tries the call again, once (SECURITY_DESIGN.md §12.3).
+///   Never prompts: the everyday key is background tier.
 /// - **Retries.** Calls that are safe to repeat (`Endpoint.isRetrySafe`) are
 ///   retried after network failures, 5xx and 429, with jittered backoff.
 ///   Every POST carries an `Idempotency-Key` that stays the same across its
@@ -35,10 +41,12 @@ public actor MindAPIClient {
     private let transport: any HTTPTransport
     private let retry: RetryPolicy
     private let now: @Sendable () -> Date
+    private let sessionKeys: SessionKeyProvider?
 
     private var session: APISession?
     private var hasLoaded = false
     private var renewal: Task<APISession, any Error>?
+    private var proving: Task<APISession, any Error>?
     /// Rate-limit groups the server asked to wait, and until when.
     private var pausedUntil: [String: Date] = [:]
     /// How long to wait after a 429 that didn't say.
@@ -51,13 +59,15 @@ public actor MindAPIClient {
         credentials: any APICredentialStore,
         transport: any HTTPTransport = URLSessionTransport(),
         retry: RetryPolicy = .standard,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        sessionKeys: SessionKeyProvider? = nil
     ) {
         self.configuration = configuration
         self.credentials = credentials
         self.transport = transport
         self.retry = retry
         self.now = now
+        self.sessionKeys = sessionKeys
     }
 
     // MARK: - Session
@@ -73,8 +83,11 @@ public actor MindAPIClient {
     ///   - identityToken: the credential's `identityToken`, as UTF-8 text.
     ///   - rawNonce: the nonce whose SHA-256 (hex) went in the Apple request.
     ///     The server checks it and accepts it only once.
-    ///   - deviceID: this install's device ID; the session is bound to it.
+    ///   - deviceID: this install's device ID; the session names it, and
+    ///     proves it holds its keys when the server asks (`sessionKeys`).
     /// - Returns: the account ID.
+    /// - Throws: `.deviceRevoked` with the account's device list when the
+    ///   server says the list removed this device; no session is kept.
     @discardableResult
     public func signIn(identityToken: String, rawNonce: String, deviceID: UUID) async throws -> UUID {
         let body = try JSONEncoder.mindAPI.encode([
@@ -86,11 +99,27 @@ public actor MindAPIClient {
         let tokens = try decode(TokenResponse.self, from: data)
         guard let accountID = tokens.accountID else { throw MindAPIError.invalidResponse }
         let session = makeSession(accountID: accountID, tokens: tokens, response: response)
-        try credentials.save(session)
         renewal?.cancel()
         renewal = nil
-        self.session = session
+        proving?.cancel()
+        proving = nil
         hasLoaded = true
+        if tokens.deviceRevoked == true {
+            // A session that can only read the list: read it, so the device
+            // can check the removal itself, and keep nothing.
+            self.session = session
+            let list: [DeviceListEntry]
+            do {
+                list = try await deviceList().entries
+            } catch {
+                try? endSession()
+                throw error
+            }
+            try endSession()
+            throw MindAPIError.deviceRevoked(accountID: accountID, deviceList: list)
+        }
+        try credentials.save(session)
+        self.session = session
         return accountID
     }
 
@@ -120,13 +149,26 @@ public actor MindAPIClient {
     ///   .authorizationCode`, as UTF-8 text). With it, the service also
     ///   revokes milliMind's Sign in with Apple authorization once the
     ///   account is gone; it keeps neither the code nor Apple's tokens.
+    ///   - recoveryKey: the recovery secret's signing key, for a device that
+    ///     isn't in the list: it signs a `delete-account` challenge
+    ///     (SECURITY_DESIGN.md §12.3). A device in the list needs none; its
+    ///     session proves the device instead.
     /// - Returns: how revocation went, or nil if the service didn't say
     ///   (an older server, or the account was already gone).
+    /// - Throws: `.server(status: 403, code: "listed_device_required")` when
+    ///   this device isn't in the account's list and there's no recovery key.
     @discardableResult
-    public func deleteAccount(appleAuthorizationCode: String? = nil) async throws -> AppleAuthorizationRevocation? {
-        let body = try appleAuthorizationCode.map { try JSONEncoder.mindAPI.encode(["appleAuthorizationCode": $0]) }
+    public func deleteAccount(appleAuthorizationCode: String? = nil, recoveryKey: HybridSigningKey? = nil) async throws -> AppleAuthorizationRevocation? {
         let data: Data
         do {
+            var recoveryProof: ChallengeProof?
+            if let recoveryKey {
+                let challenge = try await challenge(for: .deleteAccount)
+                recoveryProof = try challenge.proof(signedBy: recoveryKey)
+            }
+            let body = appleAuthorizationCode == nil && recoveryProof == nil
+                ? nil
+                : try JSONEncoder.mindAPI.encode(DeleteAccountBody(appleAuthorizationCode: appleAuthorizationCode, recoveryProof: recoveryProof))
             (data, _) = try await send(.deleteAccount, body: body, authorized: true)
         } catch MindAPIError.sessionEnded(reason: "account_deleted") {
             return nil
@@ -138,8 +180,23 @@ public actor MindAPIClient {
 
     // MARK: - Device list
 
+    /// The most pages one `deviceList(after:)` reads: far more than a list
+    /// the server's cap allows needs.
+    static let maxDeviceListPages = 64
+
+    /// Every entry after `seq`, and the head. The server sends a long list a
+    /// page at a time; this reads them all, each page moving forward.
     public func deviceList(after seq: UInt64 = 0) async throws -> DeviceListPage {
-        try await call(.deviceList(after: seq))
+        var entries: [DeviceListEntry] = []
+        var cursor = seq
+        for _ in 0..<Self.maxDeviceListPages {
+            let page: DeviceListPage = try await call(.deviceList(after: cursor))
+            entries += page.entries
+            guard page.hasMore else { return DeviceListPage(entries: entries, head: page.head) }
+            guard let last = page.entries.last?.seq, last > cursor else { throw MindAPIError.invalidResponse }
+            cursor = last
+        }
+        throw MindAPIError.invalidResponse
     }
 
     /// Appends a signed entry; returns the new head. Sending the same entry
@@ -377,6 +434,7 @@ public actor MindAPIClient {
         }
         var attempt = 0
         var renewedAfterRefusal = false
+        var provedAfterRefusal = false
 
         while true {
             try Task.checkCancellation()
@@ -433,6 +491,14 @@ public actor MindAPIClient {
                 // The token may have expired in flight, or the clock is off: renew once.
                 renewedAfterRefusal = true
                 _ = try await renewedSession(replacing: accessToken)
+                attempt -= 1
+            case 403 where authorized && code == "device_proof_required" && sessionKeys != nil:
+                // A session that names this listed device must prove it holds its key: once.
+                guard !provedAfterRefusal, let accessToken else {
+                    throw MindAPIError.server(status: status, code: code)
+                }
+                provedAfterRefusal = true
+                _ = try await provenSession(replacing: accessToken)
                 attempt -= 1
             case 402:
                 throw MindAPIError.subscriptionRequired
@@ -514,6 +580,52 @@ public actor MindAPIClient {
         try credentials.save(renewed)
         session = renewed
         return renewed
+    }
+
+    // MARK: - Device proof
+
+    /// A challenge the server issued to this session.
+    private func challenge(for purpose: ChallengePurpose) async throws -> ServerChallenge {
+        let (data, _) = try await send(.sessionChallenge, body: try JSONEncoder.mindAPI.encode(["purpose": purpose.rawValue]), authorized: true)
+        let challenge = try decode(ServerChallenge.self, from: data)
+        guard challenge.purpose == purpose, challenge.accountID == (try currentSession())?.accountID else { throw MindAPIError.invalidResponse }
+        return challenge
+    }
+
+    /// A proven session in place of the one holding `accessToken`, unless
+    /// another call has already replaced it. Concurrent callers share one proof.
+    private func provenSession(replacing accessToken: String) async throws -> APISession {
+        guard let current = try currentSession() else { throw MindAPIError.notSignedIn }
+        if current.accessToken != accessToken { return current }
+        if let proving {
+            return try await proving.value
+        }
+        let task = Task { try await self.prove(current) }
+        proving = task
+        defer {
+            if proving == task { proving = nil }
+        }
+        return try await task.value
+    }
+
+    /// Signs a `device-session` challenge with this device's everyday key
+    /// and keeps the proven session the server answers with.
+    private func prove(_ old: APISession) async throws -> APISession {
+        guard let key = try sessionKeys?(old.accountID) else {
+            throw MindAPIError.server(status: 403, code: "device_proof_required")
+        }
+        let challenge = try await challenge(for: .deviceSession)
+        // Signed only for this device, as the session names it.
+        guard challenge.deviceID == key.deviceID else { throw MindAPIError.invalidResponse }
+        let body = try JSONEncoder.mindAPI.encode(try challenge.proof(signedBy: key.signingKey))
+        let (data, response) = try await send(.deviceProof, body: body, authorized: true)
+        let tokens = try decode(TokenResponse.self, from: data)
+        // Signed out, or into another account, while this was in flight.
+        guard let current = session, current.accountID == old.accountID, tokens.accountID == old.accountID else { throw MindAPIError.notSignedIn }
+        let proven = makeSession(accountID: old.accountID, tokens: tokens, response: response)
+        try credentials.save(proven)
+        session = proven
+        return proven
     }
 
     private func endSession() throws {

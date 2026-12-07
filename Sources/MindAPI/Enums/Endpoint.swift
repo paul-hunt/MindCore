@@ -8,6 +8,11 @@ public enum Endpoint: Sendable, Hashable {
     case appleExchange
     case refresh
     case signOut
+    /// A challenge for proving this session's device, or for the recovery
+    /// key to approve deleting the account (SECURITY_DESIGN.md §12.3).
+    case sessionChallenge
+    /// The signed challenge, for a proven session.
+    case deviceProof
     case deleteAccount
     case deviceList(after: UInt64)
     case appendDeviceListEntry
@@ -54,13 +59,15 @@ public enum Endpoint: Sendable, Hashable {
     /// this device holds renews it), completions and releases, which the
     /// server accepts again for the same lease; pairing
     /// calls and the refresh, which carry an `Idempotency-Key` or are
-    /// covered by the server's retry window; large-object chunk uploads,
+    /// covered by the server's retry window; challenges, of which a spare
+    /// one simply expires; large-object chunk uploads,
     /// which the server stores again until the object is attached. Not the Apple exchange: its
     /// nonce works once. Not sign-out: it's tried once, so signing out
-    /// never waits on the network.
+    /// never waits on the network. Not a device proof: its challenge works
+    /// once, so a proof whose reply was lost is made again from a new one.
     public var isRetrySafe: Bool {
         switch self {
-        case .appleExchange, .signOut:
+        case .appleExchange, .signOut, .deviceProof:
             false
         default:
             true
@@ -90,10 +97,12 @@ public enum Endpoint: Sendable, Hashable {
     var rateLimitGroup: String {
         switch self {
         case .appleExchange, .refresh, .signOut: "auth"
+        case .sessionChallenge, .deviceProof: "proof"
         case .deleteAccount: "account"
         case .createPairingRequest, .pairingMessages, .postPairingMessage, .closePairingRequest: "relay"
         case .claimJob, .completeJob, .releaseJob: "jobs"
-        case .deviceList, .appendDeviceListEntry, .keyEnvelopes, .postKeyEnvelopes, .keyHistory, .postKeyHistory, .push, .pull, .heads,
+        case .appendDeviceListEntry: "list"
+        case .deviceList, .keyEnvelopes, .postKeyEnvelopes, .keyHistory, .postKeyHistory, .push, .pull, .heads,
              .compaction, .postCompaction, .usage, .entitlements, .reportTransaction, .recoveryEnvelope, .storeRecoveryEnvelope,
              .uploadLargeObjectChunk, .largeObjectChunk: "sync"
         }
@@ -104,6 +113,8 @@ public enum Endpoint: Sendable, Hashable {
         case .appleExchange: "/v1/auth/apple/exchange"
         case .refresh: "/v1/auth/refresh"
         case .signOut: "/v1/auth/sign-out"
+        case .sessionChallenge: "/v1/auth/challenge"
+        case .deviceProof: "/v1/auth/device-proof"
         case .deleteAccount: "/v1/account"
         case .deviceList, .appendDeviceListEntry: "/v1/devices/list"
         case .createPairingRequest: "/v1/pairing/requests"
