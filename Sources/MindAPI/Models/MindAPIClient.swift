@@ -156,7 +156,11 @@ public actor MindAPIClient {
     /// - Returns: how revocation went, or nil if the service didn't say
     ///   (an older server, or the account was already gone).
     /// - Throws: `.server(status: 403, code: "listed_device_required")` when
-    ///   this device isn't in the account's list and there's no recovery key.
+    ///   this device isn't in the account's list and there's no recovery key;
+    ///   `.server(status: 422, code: "bad_signature")` when the recovery key
+    ///   isn't the one in the account's list (the words are someone else's);
+    ///   `.server(status: 401, code: "invalid_challenge")` when the challenge
+    ///   expired or was spent: ask again.
     @discardableResult
     public func deleteAccount(appleAuthorizationCode: String? = nil, recoveryKey: HybridSigningKey? = nil) async throws -> AppleAuthorizationRevocation? {
         let data: Data
@@ -485,7 +489,9 @@ public actor MindAPIClient {
                     try endSession()
                     throw MindAPIError.sessionEnded(reason: code)
                 }
-                guard !renewedAfterRefusal, let accessToken else {
+                // A spent or expired challenge: the session is fine, and
+                // sending the same proof again can't pass.
+                guard code != "invalid_challenge", !renewedAfterRefusal, let accessToken else {
                     throw MindAPIError.server(status: status, code: code)
                 }
                 // The token may have expired in flight, or the clock is off: renew once.

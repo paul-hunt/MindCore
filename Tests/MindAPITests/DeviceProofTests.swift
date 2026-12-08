@@ -155,6 +155,39 @@ struct DeviceProofTests {
         #expect(recovery.publicKey.isValidSignature(try #require(Data(base64Encoded: proof["signature"] ?? "")), for: issued.signedContent))
     }
 
+    /// A spent or expired challenge isn't a dead session: no renewal, no
+    /// second try with the same proof, and the session stays (D80).
+    @Test func aRefusedChallengeIsNotRenewedOrSentAgain() async throws {
+        let recovery = try HybridSigningKey(classical: .generate(preferSecureEnclave: false), postQuantum: .generate(preferSecureEnclave: false))
+        let store = MemoryCredentialStore(session())
+        let transport = FakeTransport { request, _ in
+            switch request.url?.path() {
+            case "/v1/auth/challenge": (201, self.challengeReply(purpose: .deleteAccount), [:])
+            case "/v1/auth/refresh": (200, self.tokens(2), [:])
+            default: (401, #"{"error":"invalid_challenge"}"#, [:])
+            }
+        }
+        await #expect(throws: MindAPIError.server(status: 401, code: "invalid_challenge")) {
+            try await client(transport, store: store).deleteAccount(recoveryKey: recovery)
+        }
+        #expect(await transport.paths() == ["/v1/auth/challenge", "/v1/account"])
+        #expect(store.session?.accessToken == "access-1")
+    }
+
+    /// Words that aren't this account's: the server's 422 is passed on and
+    /// nothing is forgotten here (D80).
+    @Test func someoneElsesRecoveryKeyIsRefusedAndTheSessionStays() async throws {
+        let recovery = try HybridSigningKey(classical: .generate(preferSecureEnclave: false), postQuantum: .generate(preferSecureEnclave: false))
+        let store = MemoryCredentialStore(session())
+        let transport = FakeTransport { request, _ in
+            request.url?.path() == "/v1/auth/challenge" ? (201, self.challengeReply(purpose: .deleteAccount), [:]) : (422, #"{"error":"bad_signature"}"#, [:])
+        }
+        await #expect(throws: MindAPIError.server(status: 422, code: "bad_signature")) {
+            try await client(transport, store: store).deleteAccount(recoveryKey: recovery)
+        }
+        #expect(store.session != nil)
+    }
+
     // MARK: Removed device
 
     @Test func aRemovedDeviceGetsTheListToCheckAndNoSession() async throws {
