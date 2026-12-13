@@ -67,10 +67,13 @@ public struct DeviceIdentityStore: Sendable {
     /// membership key doesn't need the owner, only using it.
     /// Safe if two callers race: the first one stored wins.
     public func loadOrCreate(deviceID: UUID, preferSecureEnclave: Bool = true) throws -> DeviceIdentity {
+        try loadOrCreate(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: Self.deviceHasOwnerAuthentication)
+    }
+
+    func loadOrCreate(deviceID: UUID, preferSecureEnclave: Bool, needsOwner: Bool) throws -> DeviceIdentity {
         if let existing = try load(deviceID: deviceID) {
             return existing
         }
-        let needsOwner = Self.deviceHasOwnerAuthentication
         let identity = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, membershipNeedsOwner: needsOwner)
         do {
             // The membership key first: an identity item is never without one.
@@ -94,9 +97,22 @@ public struct DeviceIdentityStore: Sendable {
     /// without has no owner check to ask for, so its membership key is
     /// background tier: anyone holding the unlocked device is its owner.
     static var deviceHasOwnerAuthentication: Bool {
+        #if DEBUG
+        if treatsDeviceAsWithoutOwner { return false }
+        #endif
         var error: NSError?
         return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
     }
+
+    #if DEBUG
+    /// Tests only, and only in debug builds: release builds don't contain it.
+    /// Membership keys made while this is on are made as on a device with no
+    /// passcode, so tests that sign device-list changes don't ask the person
+    /// running them for Touch ID each time. Internal, so only a
+    /// `@testable import` can reach it. Set once, as the test host starts and
+    /// before any test runs; never written after that.
+    nonisolated(unsafe) static var treatsDeviceAsWithoutOwner = false
+    #endif
 
     private func storeMembershipKey(of identity: DeviceIdentity, needsOwner: Bool) throws {
         guard let key = identity.membershipSigningKey else { throw KeychainError.invalidItem }
