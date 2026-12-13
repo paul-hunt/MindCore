@@ -71,7 +71,22 @@ public struct DeviceIdentityStore: Sendable {
             return existing
         }
         // Asked only when making one: most calls find an existing identity.
-        let needsOwner = Self.deviceHasOwnerAuthentication
+        return try create(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: Self.deviceHasOwnerAuthentication)
+    }
+
+    #if DEBUG
+    /// Debug builds only, for tests: `loadOrCreate`, with the owner asked for
+    /// or not whatever `treatsDeviceAsWithoutOwner` says. Release builds have
+    /// no way to choose.
+    func loadOrCreate(deviceID: UUID, preferSecureEnclave: Bool, needsOwner: Bool) throws -> DeviceIdentity {
+        if let existing = try load(deviceID: deviceID) {
+            return existing
+        }
+        return try create(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: needsOwner)
+    }
+    #endif
+
+    private func create(deviceID: UUID, preferSecureEnclave: Bool, needsOwner: Bool) throws -> DeviceIdentity {
         let identity = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, membershipNeedsOwner: needsOwner)
         do {
             // The membership key first: an identity item is never without one.
