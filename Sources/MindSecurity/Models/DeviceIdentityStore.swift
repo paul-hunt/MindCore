@@ -67,13 +67,11 @@ public struct DeviceIdentityStore: Sendable {
     /// membership key doesn't need the owner, only using it.
     /// Safe if two callers race: the first one stored wins.
     public func loadOrCreate(deviceID: UUID, preferSecureEnclave: Bool = true) throws -> DeviceIdentity {
-        try loadOrCreate(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: Self.deviceHasOwnerAuthentication)
-    }
-
-    func loadOrCreate(deviceID: UUID, preferSecureEnclave: Bool, needsOwner: Bool) throws -> DeviceIdentity {
         if let existing = try load(deviceID: deviceID) {
             return existing
         }
+        // Asked only when making one: most calls find an existing identity.
+        let needsOwner = Self.deviceHasOwnerAuthentication
         let identity = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, membershipNeedsOwner: needsOwner)
         do {
             // The membership key first: an identity item is never without one.
