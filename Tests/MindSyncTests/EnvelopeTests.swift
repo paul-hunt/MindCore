@@ -51,6 +51,25 @@ struct EnvelopeTests {
         if case .record = read(second.envelope, checkpoint: checkpoint) {} else { Issue.record("Second not accepted") }
     }
 
+    /// Only after one of this device's own positions: another device's, a
+    /// zero or last sequence number, or a malformed hash (corrupt or wrongly
+    /// restored state) throws instead of writing a broken chain or trapping.
+    @Test func onlyAfterAPositionOfThisDevice() throws {
+        let first = try EnvelopeAuthor.seal(record(), accountID: accountID, identity: phone, epoch: epoch, after: nil).checkpoint
+        let invalid = [
+            SyncCheckpoint(authorDeviceID: mac.deviceID, deviceSeq: first.deviceSeq, envelopeHash: first.envelopeHash),
+            SyncCheckpoint(authorDeviceID: phone.deviceID, deviceSeq: 0, envelopeHash: first.envelopeHash),
+            SyncCheckpoint(authorDeviceID: phone.deviceID, deviceSeq: .max, envelopeHash: first.envelopeHash),
+            SyncCheckpoint(authorDeviceID: phone.deviceID, deviceSeq: 1, envelopeHash: Data(count: 31)),
+        ]
+        for checkpoint in invalid {
+            #expect(throws: MindSyncError.invalidCheckpoint) {
+                try EnvelopeAuthor.seal(record(), accountID: accountID, identity: phone, epoch: epoch, after: checkpoint)
+            }
+        }
+        #expect(try EnvelopeAuthor.seal(record(), accountID: accountID, identity: phone, epoch: epoch, after: first).checkpoint.deviceSeq == 2)
+    }
+
     @Test func theServerSeesNoTextAndPaddedSizes() throws {
         let short = try EnvelopeAuthor.seal(record("Hi"), accountID: accountID, identity: phone, epoch: epoch, after: nil).envelope
         let longer = try EnvelopeAuthor.seal(record(String(repeating: "a", count: 300)), accountID: accountID, identity: phone, epoch: epoch, after: nil).envelope

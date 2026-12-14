@@ -231,7 +231,7 @@ struct TransferChannelTests {
 
     @Test func framesSplitAStreamBackIntoMessages() throws {
         let messages = [Data("a".utf8), Data(count: 70_000), Data()]
-        let stream = messages.map(TransferFrame.frame).reduce(Data(), +)
+        let stream = try messages.map { try TransferFrame.frame($0) }.reduce(Data(), +)
         var buffer = Data()
         var read: [Data] = []
         // Arriving in uneven pieces.
@@ -244,5 +244,12 @@ struct TransferChannelTests {
 
         var huge = Data([0x7f, 0xff, 0xff, 0xff])
         #expect(throws: MindCryptoError.transferRejected) { try TransferFrame.take(from: &huge) }
+    }
+
+    /// The sender refuses what the receiver would: no frame over the maximum.
+    @Test func framesStopAtTheMaximumTheReceiverTakes() throws {
+        var largest = try TransferFrame.frame(Data(count: TransferFrame.maximumLength))
+        #expect(try TransferFrame.take(from: &largest).first?.count == TransferFrame.maximumLength)
+        #expect(throws: MindCryptoError.transferRejected) { try TransferFrame.frame(Data(count: TransferFrame.maximumLength + 1)) }
     }
 }

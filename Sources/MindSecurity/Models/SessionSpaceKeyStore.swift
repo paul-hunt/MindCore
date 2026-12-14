@@ -49,9 +49,10 @@ public struct SessionSpaceKeyStore: Sendable {
     }
 
     /// Makes and stores a new key behind user presence. Fails without a
-    /// device passcode, and if a key already exists (an existing key is
-    /// never replaced here).
+    /// device passcode, and if either copy of a key already exists (an
+    /// existing key is never replaced or joined by a different one here).
     public func create() throws -> SessionSpaceKey {
+        try requireNoKey()
         let key = SessionSpaceKey.generate()
         try keychain.add(key.material, account: .sessionSpaceKey, tier: .strict)
         return key
@@ -62,7 +63,7 @@ public struct SessionSpaceKeyStore: Sendable {
     /// biometrics-only main copy when `biometrics` is true. Fails if a key
     /// already exists.
     public func create(passcodeContext: LAContext, biometrics: Bool) throws -> SessionSpaceKey {
-        guard !exists() else { throw KeychainError.duplicateItem }
+        try requireNoKey()
         let key = SessionSpaceKey.generate()
         let copy = KeyAccount.sessionSpaceKey.passcodeCopy
         try keychain.add(key.material, account: copy, protection: .appPassword(allowsBiometry: false), context: passcodeContext)
@@ -81,6 +82,15 @@ public struct SessionSpaceKeyStore: Sendable {
     public func delete() throws {
         try keychain.delete(account: .sessionSpaceKey)
         try keychain.delete(account: KeyAccount.sessionSpaceKey.passcodeCopy)
+    }
+
+    /// Before making a key: neither copy exists. A keychain that can't say
+    /// is an error, not a missing key, so a second key is never made
+    /// beside the first.
+    private func requireNoKey() throws {
+        if try keychain.exists(account: .sessionSpaceKey) || keychain.exists(account: KeyAccount.sessionSpaceKey.passcodeCopy) {
+            throw KeychainError.duplicateItem
+        }
     }
 
     private func has(_ account: KeyAccount) -> Bool {

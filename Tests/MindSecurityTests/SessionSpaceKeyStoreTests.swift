@@ -44,6 +44,20 @@ struct SessionSpaceKeyStoreTests {
         #expect(!store.exists())
     }
 
+    /// With only the passcode copy, a key behind user presence isn't made
+    /// beside it: the two would hold different keys.
+    @Test func noSecondKeyBesideThePasscodeCopy() throws {
+        let store = SessionSpaceKeyStore(keychain: keychain)
+        defer { try? store.delete() }
+        let context = LAContext()
+        context.setCredential(Data("246810".utf8), type: .applicationPassword)
+        context.interactionNotAllowed = true
+        _ = try store.create(passcodeContext: context, biometrics: false)
+        #expect(!store.hasMainCopy())
+        #expect(throws: KeychainError.duplicateItem) { try store.create() }
+        #expect(!store.hasMainCopy())
+    }
+
     /// With a milliMind passcode (and no biometrics): only the passcode
     /// copy, which that passcode opens; deleting removes every copy.
     @Test func withTheMilliMindPasscodeOnlyItsCopyIsMade() throws {

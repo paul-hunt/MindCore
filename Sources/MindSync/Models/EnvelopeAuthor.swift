@@ -26,6 +26,13 @@ public enum EnvelopeAuthor {
         domain: KeyDomain = .journalRecords
     ) throws -> (envelope: SyncEnvelope, checkpoint: SyncCheckpoint) {
         guard RecordDomains.sealingDomains.contains(domain) else { throw MindSyncError.invalidKeyDomain }
+        if let previous {
+            // This device's own position, one a next envelope can follow.
+            guard previous.authorDeviceID == identity.deviceID,
+                  previous.deviceSeq >= 1, previous.deviceSeq < UInt64.max,
+                  previous.envelopeHash.count == SyncCheckpoint.genesisHash.count
+            else { throw MindSyncError.invalidCheckpoint }
+        }
         let header = EnvelopeHeader(
             authorDeviceID: identity.deviceID,
             deviceSeq: (previous?.deviceSeq ?? 0) + 1,

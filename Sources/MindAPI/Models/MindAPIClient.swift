@@ -32,6 +32,11 @@ import MindSync
 ///   retried).
 /// - **Allowlist.** Requests are built only from `Endpoint` against
 ///   `APIConfiguration`, and the transport checks the host again.
+/// - **One sign-in per call.** Signing in or out, or a session ending,
+///   starts a new sign-in (`generation`). A call, renewal or proof started
+///   under an earlier one stops at its next step with `.notSignedIn`: it
+///   never sends with, ends, or replaces the newer sign-in, even into the
+///   same account.
 public actor MindAPIClient {
     /// Renew the access token this long before it expires.
     static let refreshMargin: TimeInterval = 60
@@ -47,6 +52,10 @@ public actor MindAPIClient {
     private var hasLoaded = false
     private var renewal: Task<APISession, any Error>?
     private var proving: Task<APISession, any Error>?
+    /// Changes whenever a sign-in starts or ends, not when tokens are
+    /// renewed or proved: work started under one sign-in checks it before
+    /// acting on the session again.
+    private var generation: UInt64 = 0
     /// Rate-limit groups the server asked to wait, and until when.
     private var pausedUntil: [String: Date] = [:]
     /// How long to wait after a 429 that didn't say.
@@ -99,26 +108,26 @@ public actor MindAPIClient {
         let tokens = try decode(TokenResponse.self, from: data)
         guard let accountID = tokens.accountID else { throw MindAPIError.invalidResponse }
         let session = makeSession(accountID: accountID, tokens: tokens, response: response)
-        renewal?.cancel()
-        renewal = nil
-        proving?.cancel()
-        proving = nil
-        hasLoaded = true
         if tokens.deviceRevoked == true {
             // A session that can only read the list: read it, so the device
             // can check the removal itself, and keep nothing.
+            startNewSignIn()
             self.session = session
+            let signIn = generation
             let list: [DeviceListEntry]
             do {
                 list = try await deviceList().entries
             } catch {
-                try? endSession()
+                if generation == signIn { try? endSession() }
                 throw error
             }
+            // Another sign-in since then is left alone.
+            guard generation == signIn else { throw MindAPIError.notSignedIn }
             try endSession()
             throw MindAPIError.deviceRevoked(accountID: accountID, deviceList: list)
         }
         try credentials.save(session)
+        startNewSignIn()
         self.session = session
         return accountID
     }
@@ -129,10 +138,7 @@ public actor MindAPIClient {
     /// An access token already issued lasts until it expires (15 minutes).
     public func signOut() async throws {
         let refreshToken = (try? currentSession())?.refreshToken
-        renewal?.cancel()
-        renewal = nil
-        session = nil
-        hasLoaded = true
+        startNewSignIn()
         try credentials.clear()
         guard let refreshToken else { return }
         let body = try JSONEncoder.mindAPI.encode(["refreshToken": refreshToken])
@@ -163,6 +169,7 @@ public actor MindAPIClient {
     ///   expired or was spent: ask again.
     @discardableResult
     public func deleteAccount(appleAuthorizationCode: String? = nil, recoveryKey: HybridSigningKey? = nil) async throws -> AppleAuthorizationRevocation? {
+        let signIn = generation
         let data: Data
         do {
             var recoveryProof: ChallengeProof?
@@ -177,6 +184,9 @@ public actor MindAPIClient {
         } catch MindAPIError.sessionEnded(reason: "account_deleted") {
             return nil
         }
+        // A newer sign-in isn't the account that was deleted (send checks
+        // too; this is the step after it).
+        guard generation == signIn else { throw MindAPIError.notSignedIn }
         try endSession()
         let reply = try? JSONDecoder.mindAPI.decode([String: String].self, from: data)
         return reply?["appleAuthorization"].flatMap(AppleAuthorizationRevocation.init(rawValue:))
@@ -439,9 +449,15 @@ public actor MindAPIClient {
         var attempt = 0
         var renewedAfterRefusal = false
         var provedAfterRefusal = false
+        // An authorized call belongs to the sign-in it started under.
+        let signIn = generation
+        func checkSignIn() throws {
+            if authorized, generation != signIn { throw MindAPIError.notSignedIn }
+        }
 
         while true {
             try Task.checkCancellation()
+            try checkSignIn()
             attempt += 1
             var request = configuration.request(for: endpoint)
             request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -455,6 +471,7 @@ public actor MindAPIClient {
             var accessToken: String?
             if authorized {
                 let token = try await validAccessToken()
+                try checkSignIn()
                 accessToken = token
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             }
@@ -475,6 +492,9 @@ public actor MindAPIClient {
                     continue
                 }
             }
+            // Signed out or in again while waiting: the reply, even a
+            // refusal, is about the earlier sign-in.
+            try checkSignIn()
 
             let status = response.statusCode
             if (200..<300).contains(status) {
@@ -498,7 +518,9 @@ public actor MindAPIClient {
                 renewedAfterRefusal = true
                 _ = try await renewedSession(replacing: accessToken)
                 attempt -= 1
-            case 403 where authorized && code == "device_proof_required" && sessionKeys != nil:
+            // Not for the proof's own calls: that proof would wait for itself.
+            case 403 where authorized && code == "device_proof_required" && sessionKeys != nil
+                && endpoint != .sessionChallenge && endpoint != .deviceProof:
                 // A session that names this listed device must prove it holds its key: once.
                 guard !provedAfterRefusal, let accessToken else {
                     throw MindAPIError.server(status: status, code: code)
@@ -617,6 +639,7 @@ public actor MindAPIClient {
     /// Signs a `device-session` challenge with this device's everyday key
     /// and keeps the proven session the server answers with.
     private func prove(_ old: APISession) async throws -> APISession {
+        let signIn = generation
         guard let key = try sessionKeys?(old.accountID) else {
             throw MindAPIError.server(status: 403, code: "device_proof_required")
         }
@@ -626,8 +649,8 @@ public actor MindAPIClient {
         let body = try JSONEncoder.mindAPI.encode(try challenge.proof(signedBy: key.signingKey))
         let (data, response) = try await send(.deviceProof, body: body, authorized: true)
         let tokens = try decode(TokenResponse.self, from: data)
-        // Signed out, or into another account, while this was in flight.
-        guard let current = session, current.accountID == old.accountID, tokens.accountID == old.accountID else { throw MindAPIError.notSignedIn }
+        // Signed out, or in again (even to the same account), while this was in flight.
+        guard generation == signIn, session != nil, tokens.accountID == old.accountID else { throw MindAPIError.notSignedIn }
         let proven = makeSession(accountID: old.accountID, tokens: tokens, response: response)
         try credentials.save(proven)
         session = proven
@@ -635,9 +658,20 @@ public actor MindAPIClient {
     }
 
     private func endSession() throws {
+        startNewSignIn()
+        try credentials.clear()
+    }
+
+    /// Forgets the session in memory and starts a new sign-in: renewals,
+    /// proofs and calls under the old one stop at their next step.
+    private func startNewSignIn() {
+        generation &+= 1
+        renewal?.cancel()
+        renewal = nil
+        proving?.cancel()
+        proving = nil
         session = nil
         hasLoaded = true
-        try credentials.clear()
     }
 
     /// The expiry by this device's clock: the token's lifetime, measured from

@@ -10,7 +10,10 @@ public enum TransferFrame {
     /// hold an unbounded buffer.
     public static let maximumLength = 8 << 20
 
-    public static func frame(_ message: Data) -> Data {
+    /// Frames `message`. Throws for one over `maximumLength`, which the
+    /// other end would refuse.
+    public static func frame(_ message: Data) throws(MindCryptoError) -> Data {
+        guard message.count <= maximumLength else { throw .transferRejected }
         var data = Data()
         withUnsafeBytes(of: UInt32(message.count).bigEndian) { data.append(contentsOf: $0) }
         return data + message
