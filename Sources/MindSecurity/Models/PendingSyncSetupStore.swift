@@ -16,7 +16,10 @@ import MindCrypto
 /// device is locked, and reading it asks for the person (setup only resumes
 /// in the foreground, with them there). On a device without a passcode,
 /// where a strict-tier item can't be stored and the tiers don't differ, it
-/// is background tier. Deleted as soon as the upload is done.
+/// is background tier. Only then: a strict-tier write that fails on a
+/// device with a passcode is an error, never a reason to store it with
+/// less protection (external review MC-040).
+/// Deleted as soon as the upload is done.
 public struct PendingSyncSetupStore: Sendable {
     private let keychain: KeychainStore
     static let version: UInt8 = 1
@@ -38,7 +41,9 @@ public struct PendingSyncSetupStore: Sendable {
         } catch KeychainError.duplicateItem {
             throw KeychainError.duplicateItem
         } catch {
-            // No device passcode: a strict-tier item can't exist.
+            // Background only once it's known there's no device passcode:
+            // any other failure is passed on.
+            guard !DeviceIdentityStore.deviceHasOwnerAuthentication else { throw error }
             try keychain.add(data, account: .pendingSyncSetup, tier: .background)
         }
     }
@@ -57,9 +62,12 @@ public struct PendingSyncSetupStore: Sendable {
         return (secret, epoch)
     }
 
-    /// Whether a setup is held, checked without asking the person.
-    public func exists() -> Bool {
-        (try? keychain.exists(account: .pendingSyncSetup)) ?? false
+    /// Whether a setup is held, checked without asking the person. Throws
+    /// when the keychain can't say: that isn't "no setup", and a setup the
+    /// server already committed to must not be discarded or started again
+    /// on it (external review MC-045).
+    public func exists() throws -> Bool {
+        try keychain.exists(account: .pendingSyncSetup)
     }
 
     public func delete() throws {

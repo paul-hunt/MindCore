@@ -23,7 +23,7 @@ struct PendingSyncSetupStoreTests {
         try store.save(secret: secret, epoch: epoch)
         // Saving again (a retried upload) replaces it.
         try store.save(secret: secret, epoch: epoch)
-        #expect(store.exists())
+        #expect(try store.exists())
 
         #if os(iOS)
         var query = KeychainQuery.baseAttributes(account: KeyAccount.pendingSyncSetup.rawValue, service: keychain.service)
@@ -46,6 +46,6 @@ struct PendingSyncSetupStoreTests {
         #endif
 
         try store.delete()
-        #expect(!store.exists())
+        #expect(try !store.exists())
     }
 }

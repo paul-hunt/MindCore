@@ -23,7 +23,17 @@ import MindCrypto
 /// Version 1 had only the first two keys and version 2 no membership key;
 /// such an identity gets what it lacks the next time it's loaded
 /// (SECURITY_DESIGN.md §9).
+///
+/// Making, upgrading and deleting the identity take one lock for the whole
+/// process (`writing`), and look again once they have it: two items can't
+/// be written as one, so two first callers at once would otherwise leave
+/// one's identity with the other's membership key (external review MC-009).
+/// Only the app's own process writes these items.
 public struct DeviceIdentityStore: Sendable {
+    /// Held while the two items are written. Recursive: a create may load,
+    /// and a load may upgrade.
+    private static let writing = NSRecursiveLock()
+
     static let version: UInt8 = 3
     static let membershipVersion: UInt8 = 1
     let keychain: KeychainStore
@@ -36,12 +46,19 @@ public struct DeviceIdentityStore: Sendable {
     /// private half. Never prompts.
     public func load(deviceID: UUID) throws -> DeviceIdentity? {
         guard let data = try keychain.read(account: .deviceIdentity) else { return nil }
-        if data.first == 1 || data.first == 2 {
+        guard Self.needsUpgrade(data) else { return try Self.decode(data, deviceID: deviceID) }
+        return try Self.writing.withLock {
+            // Another caller may have upgraded it while this one waited.
+            guard let data = try keychain.read(account: .deviceIdentity) else { return nil }
+            guard Self.needsUpgrade(data) else { return try Self.decode(data, deviceID: deviceID) }
             let identity = try upgrade(data, deviceID: deviceID)
             try keychain.replace(Self.encode(identity), account: .deviceIdentity)
             return identity.withoutMembershipSigningKey
         }
-        return try Self.decode(data, deviceID: deviceID)
+    }
+
+    private static func needsUpgrade(_ data: Data) -> Bool {
+        data.first == 1 || data.first == 2
     }
 
     /// This device's identity with its membership key, for a change to the
@@ -71,7 +88,7 @@ public struct DeviceIdentityStore: Sendable {
             return existing
         }
         // Asked only when making one: most calls find an existing identity.
-        return try create(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: Self.deviceHasOwnerAuthentication)
+        return try createIfMissing(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: Self.deviceHasOwnerAuthentication)
     }
 
     #if DEBUG
@@ -82,9 +99,20 @@ public struct DeviceIdentityStore: Sendable {
         if let existing = try load(deviceID: deviceID) {
             return existing
         }
-        return try create(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: needsOwner)
+        return try createIfMissing(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: needsOwner)
     }
     #endif
+
+    /// Under the lock, so the membership key deleted below can only be one
+    /// a make that stopped part-way left behind, never a stored identity's.
+    private func createIfMissing(deviceID: UUID, preferSecureEnclave: Bool, needsOwner: Bool) throws -> DeviceIdentity {
+        try Self.writing.withLock {
+            if let existing = try load(deviceID: deviceID) {
+                return existing
+            }
+            return try create(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: needsOwner)
+        }
+    }
 
     private func create(deviceID: UUID, preferSecureEnclave: Bool, needsOwner: Bool) throws -> DeviceIdentity {
         let identity = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, membershipNeedsOwner: needsOwner)
@@ -102,8 +130,10 @@ public struct DeviceIdentityStore: Sendable {
 
     /// Forgets the identity: a new journal or an erased device starts afresh.
     public func delete() throws {
-        try keychain.delete(account: .deviceIdentity)
-        try keychain.delete(account: .deviceMembershipKey)
+        try Self.writing.withLock {
+            try keychain.delete(account: .deviceIdentity)
+            try keychain.delete(account: .deviceMembershipKey)
+        }
     }
 
     /// Whether this device can ask for its owner (it has a passcode). One

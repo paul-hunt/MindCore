@@ -72,6 +72,64 @@ struct DeviceIdentityStoreTests {
         #expect(try !keychain.exists(account: .deviceMembershipKey))
     }
 
+    /// External review MC-009: callers making the identity at the same time
+    /// (automatic backup and turning on sync, say) all get the same one, and
+    /// the stored membership key is still the one it names. A race, so many
+    /// rounds of several callers each.
+    @Test func callersAtOnceShareOneIdentityAndItsMembershipKey() throws {
+        let store = store
+        defer { try? store.delete() }
+        for _ in 0..<40 {
+            try store.delete()
+            let deviceID = UUID()
+            let results = Results()
+            DispatchQueue.concurrentPerform(iterations: 8) { _ in
+                results.add(Result { try store.loadOrCreate(deviceID: deviceID, preferSecureEnclave: false).publicKeys })
+            }
+            let keys = try results.all.map { try $0.get() }
+            #expect(Set(keys.map(\.signingKey)).count == 1)
+
+            let owner = try #require(try store.load(deviceID: deviceID, authenticatedBy: LAContext()))
+            let membership = try #require(owner.membershipSigningKey)
+            let message = Data("addDevice".utf8)
+            try #require(membership.publicKey == keys[0].membershipKey)
+            #expect(keys[0].membershipKey.isValidSignature(try membership.signature(for: message), for: message))
+        }
+    }
+
+    /// The same for an earlier identity upgraded by callers at once.
+    @Test func callersAtOnceUpgradeOnce() throws {
+        let store = store
+        defer { try? store.delete() }
+        for _ in 0..<40 {
+            try store.delete()
+            let deviceID = UUID()
+            let old = try DeviceIdentity.generate(deviceID: deviceID, preferSecureEnclave: false)
+            var data = Data([2])
+            for field in [old.signingKey.storedRepresentation, old.keyAgreementKey.storedRepresentation,
+                          old.postQuantumSigningKey.storedRepresentation, old.envelopeKey.storedRepresentation] {
+                data.append(contentsOf: withUnsafeBytes(of: UInt32(field.count).bigEndian, Array.init))
+                data.append(field)
+            }
+            try keychain.add(data, account: .deviceIdentity, tier: .background)
+            let results = Results()
+            DispatchQueue.concurrentPerform(iterations: 8) { _ in
+                results.add(Result { try #require(try store.load(deviceID: deviceID)).publicKeys })
+            }
+            let keys = try results.all.map { try $0.get() }
+            #expect(Set(keys.map(\.membershipKey)).count == 1)
+            let owner = try #require(try store.load(deviceID: deviceID, authenticatedBy: LAContext()))
+            try #require(owner.membershipSigningKey?.publicKey == keys[0].membershipKey)
+        }
+    }
+
+    final class Results: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [Result<DevicePublicKeys, any Error>] = []
+        func add(_ result: Result<DevicePublicKeys, any Error>) { lock.withLock { stored.append(result) } }
+        var all: [Result<DevicePublicKeys, any Error>] { lock.withLock { stored } }
+    }
+
     /// An identity from before membership keys gets one when next loaded.
     @Test func anEarlierIdentityGetsAMembershipKey() throws {
         defer { try? store.delete() }
