@@ -43,7 +43,7 @@ public struct PendingSyncSetupStore: Sendable {
         } catch {
             // Background only once it's known there's no device passcode:
             // any other failure is passed on.
-            guard !DeviceIdentityStore.deviceHasOwnerAuthentication else { throw error }
+            guard !keychain.deviceHasOwnerAuthentication else { throw error }
             try keychain.add(data, account: .pendingSyncSetup, tier: .background)
         }
     }

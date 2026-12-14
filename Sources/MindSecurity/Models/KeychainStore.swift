@@ -16,9 +16,22 @@ import Security
 /// iCloud Keychain, and never leaves this device in backups.
 public struct KeychainStore: Sendable {
     public let service: String
+    let backend: any KeychainBackend
 
     public init(service: String = KeychainQuery.service) {
+        self.init(service: service, backend: SystemKeychainBackend())
+    }
+
+    /// With other keychain calls: tests only (`MemoryKeychainBackend`,
+    /// `FaultInjectingKeychainBackend`).
+    init(service: String, backend: any KeychainBackend) {
         self.service = service
+        self.backend = backend
+    }
+
+    /// Whether this device has a passcode, so an item can require its owner.
+    var deviceHasOwnerAuthentication: Bool {
+        backend.deviceHasOwnerAuthentication
     }
 
     /// Adds key material. Fails with `.duplicateItem` rather than overwrite.
@@ -38,7 +51,7 @@ public struct KeychainStore: Sendable {
         if let context {
             attributes[kSecUseAuthenticationContext as String] = context
         }
-        let status = SecItemAdd(attributes as CFDictionary, nil)
+        let status = backend.add(attributes)
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
@@ -55,7 +68,7 @@ public struct KeychainStore: Sendable {
         }
         var changes: [String: Any] = [:]
         try apply(protection, to: &changes)
-        let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        let status = backend.update(query, changes)
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
@@ -83,8 +96,7 @@ public struct KeychainStore: Sendable {
             query[kSecUseAuthenticationContext as String] = context
         }
 
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let (status, result) = backend.copyMatching(query)
         switch status {
         case errSecSuccess:
             guard let data = result as? Data else { throw KeychainError.invalidItem }
@@ -105,7 +117,7 @@ public struct KeychainStore: Sendable {
         let context = LAContext()
         context.interactionNotAllowed = true
         query[kSecUseAuthenticationContext as String] = context
-        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        let status = backend.copyMatching(query).status
         switch status {
         case errSecSuccess, errSecInteractionNotAllowed:
             return true
@@ -123,7 +135,7 @@ public struct KeychainStore: Sendable {
         let query = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
         var changes: [String: Any] = [kSecValueData as String: data]
         try apply(.background, to: &changes)
-        switch SecItemUpdate(query as CFDictionary, changes as CFDictionary) {
+        switch backend.update(query, changes) {
         case errSecSuccess:
             return
         case errSecItemNotFound:
@@ -131,7 +143,7 @@ public struct KeychainStore: Sendable {
                 try add(data, account: account, tier: .background)
             } catch KeychainError.duplicateItem {
                 // Added by someone else in between: update theirs.
-                let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+                let status = backend.update(query, changes)
                 guard status == errSecSuccess else { throw KeychainError(status: status) }
             }
         case let status:
@@ -142,7 +154,7 @@ public struct KeychainStore: Sendable {
     /// Deletes key material. Succeeds if there was none.
     public func delete(account: KeyAccount) throws {
         let query = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
-        let status = SecItemDelete(query as CFDictionary)
+        let status = backend.delete(query)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status: status)
         }
@@ -176,8 +188,7 @@ public struct KeychainStore: Sendable {
         let context = LAContext()
         context.interactionNotAllowed = true
         query[kSecUseAuthenticationContext as String] = context
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        let (status, result) = backend.copyMatching(query)
         switch status {
         case errSecSuccess:
             let items = result as? [[String: Any]] ?? []
@@ -198,7 +209,7 @@ public struct KeychainStore: Sendable {
             kSecUseDataProtectionKeychain as String: true,
             kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
         ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status = backend.delete(query)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status: status)
         }

@@ -88,7 +88,7 @@ public struct DeviceIdentityStore: Sendable {
             return existing
         }
         // Asked only when making one: most calls find an existing identity.
-        return try createIfMissing(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: Self.deviceHasOwnerAuthentication)
+        return try createIfMissing(deviceID: deviceID, preferSecureEnclave: preferSecureEnclave, needsOwner: keychain.deviceHasOwnerAuthentication)
     }
 
     #if DEBUG
@@ -198,7 +198,7 @@ public struct DeviceIdentityStore: Sendable {
         let fields = try Self.fields(of: data, version: isFirst ? 1 : 2, count: isFirst ? 2 : 4)
         let signing = try DeviceSigningKey(storedRepresentation: fields[0])
         let enclave = signing.kind == .secureEnclave
-        let needsOwner = Self.deviceHasOwnerAuthentication
+        let needsOwner = keychain.deviceHasOwnerAuthentication
         let membership = try DeviceIdentity.generateMembershipKey(preferSecureEnclave: enclave, needsOwner: needsOwner)
         let identity = DeviceIdentity(
             deviceID: deviceID,
