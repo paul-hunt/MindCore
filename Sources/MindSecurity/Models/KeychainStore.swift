@@ -131,10 +131,15 @@ public struct KeychainStore: Sendable {
     /// Stores a background-tier value, replacing any existing one in a single
     /// keychain operation, so a value that changes (such as sync tokens) is
     /// never briefly missing.
+    ///
+    /// Only ever matches a background-tier item, and changes only its value:
+    /// an item with stronger protection is never overwritten or weakened
+    /// here (that fails with `.duplicateItem`); protection changes only
+    /// through `updateProtection` (external review MC-044).
     public func replace(_ data: Data, account: KeyAccount) throws {
-        let query = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
-        var changes: [String: Any] = [kSecValueData as String: data]
-        try apply(.background, to: &changes)
+        var query = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
+        query[kSecAttrAccessible as String] = KeyProtection.background.accessibility
+        let changes: [String: Any] = [kSecValueData as String: data]
         switch backend.update(query, changes) {
         case errSecSuccess:
             return
@@ -142,8 +147,10 @@ public struct KeychainStore: Sendable {
             do {
                 try add(data, account: account, tier: .background)
             } catch KeychainError.duplicateItem {
-                // Added by someone else in between: update theirs.
+                // Added by someone else in between: update theirs, if it's
+                // a background-tier item too.
                 let status = backend.update(query, changes)
+                if status == errSecItemNotFound { throw KeychainError.duplicateItem }
                 guard status == errSecSuccess else { throw KeychainError(status: status) }
             }
         case let status:
@@ -216,19 +223,39 @@ public struct KeychainStore: Sendable {
     }
 
     /// Returns the existing key, or generates `byteCount` random bytes, stores
-    /// them, and returns them. Safe if two callers race to create the key.
-    public func loadOrCreateKey(account: KeyAccount, tier: KeyTier, byteCount: Int = 32, context: LAContext? = nil) throws -> Data {
+    /// them at `creationTier`, and returns them. Safe if two callers race to
+    /// create the key.
+    ///
+    /// `creationTier` applies only to a key made here: an existing key keeps
+    /// the protection it has (Strict Mode changes it with
+    /// `updateProtection`), and is never deleted or remade because it
+    /// differs (external review MC-042). An existing key of the wrong length
+    /// is reported as `.invalidItem`, never replaced (MC-017).
+    public func loadOrCreateKey(account: KeyAccount, creationTier: KeyTier, byteCount: Int = 32, context: LAContext? = nil) throws -> Data {
         if let existing = try read(account: account, context: context) {
-            return existing
+            return try Self.checked(existing, count: byteCount)
         }
         let key = try Self.randomBytes(count: byteCount)
         do {
-            try add(key, account: account, tier: tier)
+            try add(key, account: account, tier: creationTier)
             return key
         } catch KeychainError.duplicateItem {
             guard let winner = try read(account: account, context: context) else { throw KeychainError.invalidItem }
-            return winner
+            return try Self.checked(winner, count: byteCount)
         }
+    }
+
+    private static func checked(_ key: Data, count: Int) throws -> Data {
+        guard key.count == count else { throw KeychainError.invalidItem }
+        return key
+    }
+
+    /// Reads an item without ever asking the person: nil when there is none,
+    /// `.interactionNotAllowed` when reading it would need them.
+    func readWithoutAsking(account: KeyAccount) throws -> Data? {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return try read(account: account, context: context)
     }
 
     /// Cryptographically secure random bytes from the system generator.

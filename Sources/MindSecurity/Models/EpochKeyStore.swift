@@ -22,13 +22,24 @@ public struct EpochKeyStore: Sendable {
         self.keychain = keychain
     }
 
-    /// Stores an epoch's root key. Storing the same epoch again is a no-op.
-    /// The Session key, if `epoch` has one, is not stored.
+    /// Stores an epoch's root key. Storing the same epoch again is a no-op;
+    /// a different key for an epoch already stored is refused with
+    /// `.conflictingItem` (external review MC-010): keys never change once
+    /// stored, and only `delete` removes one. With Strict Mode the stored
+    /// key can't be read without asking, so there an existing key is kept
+    /// unchecked. The Session key, if `epoch` has one, is not stored.
     public func save(_ epoch: KeyEpoch) throws {
+        let account = KeyAccount.epochRootKey(epoch.number)
         do {
-            try keychain.add(epoch.rootKeyMaterial, account: .epochRootKey(epoch.number), tier: .background)
+            try keychain.add(epoch.rootKeyMaterial, account: account, tier: .background)
         } catch KeychainError.duplicateItem {
-            // Already stored (a retried setup). Keys never change once stored.
+            let stored: Data?
+            do {
+                stored = try keychain.readWithoutAsking(account: account)
+            } catch KeychainError.interactionNotAllowed {
+                return
+            }
+            guard stored == epoch.rootKeyMaterial else { throw KeychainError.conflictingItem }
         }
     }
 
@@ -49,18 +60,34 @@ public struct EpochKeyStore: Sendable {
         return KeyEpoch(number: number, rootKey: SymmetricKey(data: data))
     }
 
-    /// Whether this device holds an epoch's root key.
-    public func hasEpoch(_ number: UInt32) -> Bool {
-        (try? keychain.exists(account: .epochRootKey(number))) ?? false
+    /// Whether this device holds an epoch's root key. Throws when the
+    /// keychain can't say, which isn't "missing" (external review MC-045).
+    public func hasEpoch(_ number: UInt32) throws -> Bool {
+        try keychain.exists(account: .epochRootKey(number))
     }
 
     /// Adds the passcode copy of an epoch's root key (with a milliMind
-    /// passcode, SECURITY_DESIGN.md §2.7), replacing any earlier one. `context` must
-    /// carry the passcode as its application password.
+    /// passcode, SECURITY_DESIGN.md §2.7). `context` must carry the passcode
+    /// as its application password.
+    ///
+    /// An existing copy is never deleted first (external review MC-012):
+    /// one the passcode opens is kept if it's this key, and refused with
+    /// `.conflictingItem` if it isn't; only a copy the passcode can't open
+    /// (made under an earlier passcode, so useless) is replaced.
     public func savePasscodeCopy(_ epoch: KeyEpoch, context: LAContext) throws {
         let account = KeyAccount.epochRootKey(epoch.number).passcodeCopy
-        try keychain.delete(account: account)
-        try keychain.add(epoch.rootKeyMaterial, account: account, protection: .appPassword(allowsBiometry: false), context: context)
+        let add = { try keychain.add(epoch.rootKeyMaterial, account: account, protection: .appPassword(allowsBiometry: false), context: context) }
+        do {
+            try add()
+        } catch KeychainError.duplicateItem {
+            do {
+                guard try keychain.read(account: account, context: context) != epoch.rootKeyMaterial else { return }
+                throw KeychainError.conflictingItem
+            } catch KeychainError.authenticationFailed {
+                try keychain.delete(account: account)
+                try add()
+            }
+        }
     }
 
     /// Removes every copy of an epoch's keys: the root key, its passcode

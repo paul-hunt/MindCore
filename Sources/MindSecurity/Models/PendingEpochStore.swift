@@ -15,6 +15,11 @@ import MindCrypto
 /// interrupted rotation. That is no weaker than the Session key's other
 /// copy on this device: its key envelope, which opens with the
 /// background-tier device identity (SECURITY_DESIGN.md §2.7).
+///
+/// One rotation at a time, and its keys never change: saving a different
+/// epoch while one is held is refused, and only the epoch held can be
+/// deleted, so a stale step can't remove or replace a newer rotation's keys
+/// (external review MC-011).
 public struct PendingEpochStore: Sendable {
     private let keychain: KeychainStore
     static let version: UInt8 = 1
@@ -23,13 +28,24 @@ public struct PendingEpochStore: Sendable {
         self.keychain = keychain
     }
 
+    /// Holds `epoch`. Saving the epoch already held is a no-op; another is
+    /// refused with `.conflictingItem` until the held one is deleted.
     public func save(_ epoch: KeyEpoch) throws {
+        let data = try Self.encode(epoch)
+        do {
+            try keychain.add(data, account: .pendingEpoch, tier: .background)
+        } catch KeychainError.duplicateItem {
+            guard try keychain.read(account: .pendingEpoch) == data else { throw KeychainError.conflictingItem }
+        }
+    }
+
+    private static func encode(_ epoch: KeyEpoch) throws -> Data {
         guard let session = epoch.sessionKeyMaterial else { throw MindCryptoError.sessionKeyUnavailable }
-        var data = Data([Self.version])
+        var data = Data([version])
         data.append(contentsOf: withUnsafeBytes(of: epoch.number.bigEndian) { Array($0) })
         data.append(epoch.rootKeyMaterial)
         data.append(session)
-        try keychain.replace(data, account: .pendingEpoch)
+        return data
     }
 
     public func load() throws -> KeyEpoch? {
@@ -40,7 +56,12 @@ public struct PendingEpochStore: Sendable {
         return KeyEpoch(number: number, rootKey: SymmetricKey(data: bytes[5..<37]), sessionKey: SymmetricKey(data: bytes[37..<69]))
     }
 
-    public func delete() throws {
+    /// Removes the held epoch if it is `epoch` (the rotation finished, or
+    /// lost to another device's). Succeeds if none is held; refuses with
+    /// `.conflictingItem` if another is.
+    public func delete(_ epoch: KeyEpoch) throws {
+        guard let stored = try keychain.read(account: .pendingEpoch) else { return }
+        guard stored == (try Self.encode(epoch)) else { throw KeychainError.conflictingItem }
         try keychain.delete(account: .pendingEpoch)
     }
 }

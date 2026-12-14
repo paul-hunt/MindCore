@@ -9,7 +9,10 @@ import Testing
 
 /// The Session space key (SECURITY_DESIGN.md §2.5, §2.7). Needs a keychain:
 /// see `KeychainAvailability`.
-@Suite(.enabled(if: KeychainAvailability.isAvailable, "Data protection keychain unavailable in this test host"))
+// Serialized: two tests here store app-passcode items with the same
+// passcode, and on the Simulator doing both at once sometimes fails with
+// authenticationFailed (seen 2026-12-13 once other suites changed the timing).
+@Suite(.serialized, .enabled(if: KeychainAvailability.isAvailable, "Data protection keychain unavailable in this test host"))
 struct SessionSpaceKeyStoreTests {
     let keychain = KeychainStore(service: "milliMind.tests.\(UUID().uuidString)")
 

@@ -20,9 +20,8 @@ struct PendingSyncSetupStoreTests {
         defer { try? store.delete() }
         let secret = RecoverySecret.generate()
         let epoch = KeyEpoch.generate(number: 1)
-        try store.save(secret: secret, epoch: epoch)
-        // Saving again (a retried upload) replaces it.
-        try store.save(secret: secret, epoch: epoch)
+        let accountID = UUID()
+        try store.save(secret: secret, epoch: epoch, accountID: accountID)
         #expect(try store.exists())
 
         #if os(iOS)
@@ -40,7 +39,7 @@ struct PendingSyncSetupStoreTests {
 
         #if targetEnvironment(simulator)
         // The simulator doesn't enforce access control, so it reads back.
-        let loaded = try #require(try store.load())
+        let loaded = try #require(try store.load(accountID: accountID))
         #expect(loaded.secret.words == secret.words)
         #expect(loaded.epoch.commitment == epoch.commitment && loaded.epoch.hasSessionKey)
         #endif

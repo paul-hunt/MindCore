@@ -30,9 +30,17 @@ public struct CaptureInbox: Sendable {
         #endif
     }
 
-    /// IDs of captures waiting to be imported. Files that aren't captures are ignored.
+    /// IDs of captures waiting to be imported. Files that aren't captures are
+    /// ignored. A capture a conditional remove had set aside when the app
+    /// stopped is put back first, so it is imported again (harmless: imports
+    /// go by capture ID) rather than lost.
     public func pendingIDs() throws -> [UUID] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        for aside in files where aside.pathExtension == Self.asideExtension {
+            guard let id = UUID(uuidString: String(aside.lastPathComponent.prefix(36))) else { continue }
+            putBack(aside, id: id)
+        }
         return try FileManager.default
             .contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == Self.fileExtension }
@@ -41,11 +49,64 @@ public struct CaptureInbox: Sendable {
 
     /// Opens one capture. Needs the inbox private key, so only after unlock.
     public func open(id: UUID, with privateKey: CaptureInboxKey) throws -> CaptureRecord {
-        try CaptureSealer.open(Data(contentsOfLocalFile: url(for: id)), id: id, with: privateKey)
+        try read(id: id, with: privateKey).record
     }
 
-    /// Deletes a capture's file, once it is safely in the journal. Succeeds if
-    /// it is already gone.
+    /// Opens one capture, with the version of its file that was read, for
+    /// `remove(id:ifUnchanged:)` once it is in the journal.
+    public func read(id: UUID, with privateKey: CaptureInboxKey) throws -> (record: CaptureRecord, version: CaptureFileVersion) {
+        let sealed = try Data(contentsOfLocalFile: url(for: id))
+        return (try CaptureSealer.open(sealed, id: id, with: privateKey), CaptureFileVersion(of: sealed))
+    }
+
+    /// Deletes a capture's file once the version read is safely in the
+    /// journal, unless it has been written again since (an autosave after
+    /// the read), which is kept for the next import. Returns whether it was
+    /// removed; true if it is already gone.
+    ///
+    /// The file is first moved aside in one step, so a write that comes
+    /// while it's checked makes a new file rather than being deleted with
+    /// the old one (external review MC-028).
+    @discardableResult
+    public func remove(id: UUID, ifUnchanged version: CaptureFileVersion) throws -> Bool {
+        let url = url(for: id)
+        let aside = directory.appending(path: "\(id.uuidString).\(UUID().uuidString).\(Self.asideExtension)")
+        do {
+            try FileManager.default.moveItem(at: url, to: aside)
+        } catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile {
+            return true
+        }
+        let matches: Bool
+        do {
+            matches = CaptureFileVersion(of: try Data(contentsOfLocalFile: aside)) == version
+        } catch {
+            putBack(aside, id: id)
+            throw error
+        }
+        guard matches else {
+            putBack(aside, id: id)
+            return false
+        }
+        try FileManager.default.removeItem(at: aside)
+        return true
+    }
+
+    /// Puts a set-aside file back, unless a newer write has taken its place
+    /// (then the set-aside one is older, and goes).
+    private func putBack(_ aside: URL, id: UUID) {
+        do {
+            try FileManager.default.moveItem(at: aside, to: url(for: id))
+        } catch {
+            if FileManager.default.fileExists(atPath: url(for: id).path) {
+                try? FileManager.default.removeItem(at: aside)
+            }
+        }
+    }
+
+    private static let asideExtension = "mmremoving"
+
+    /// Deletes a capture's file whatever version it is: one the person
+    /// discarded. Succeeds if it is already gone.
     public func remove(id: UUID) throws {
         let url = url(for: id)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
@@ -65,18 +126,27 @@ public struct CaptureInbox: Sendable {
         directory.appending(path: "\(id.uuidString).\(Self.fileExtension)")
     }
 
+    /// Makes the folder if needed, and checks its backup exclusion and
+    /// protection every time, so a setup that failed part-way is finished
+    /// by the next write instead of staying half done (external review
+    /// MC-031).
     private func prepareDirectory() throws {
-        guard !FileManager.default.fileExists(atPath: directory.path) else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
         var directory = directory
-        try directory.setResourceValues(values)
+        directory.removeAllCachedResourceValues()
+        if try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try directory.setResourceValues(values)
+        }
         #if os(iOS)
-        try FileManager.default.setAttributes(
-            [.protectionKey: FileProtectionType.completeUnlessOpen],
-            ofItemAtPath: directory.path
-        )
+        let protection = try FileManager.default.attributesOfItem(atPath: directory.path)[.protectionKey] as? FileProtectionType
+        if protection != .completeUnlessOpen {
+            try FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUnlessOpen],
+                ofItemAtPath: directory.path
+            )
+        }
         #endif
     }
 }

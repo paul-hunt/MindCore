@@ -99,8 +99,9 @@ final class MemoryKeychainBackend: KeychainBackend, @unchecked Sendable {
         guard let service = query[kSecAttrService as String] as? String,
               let account = query[kSecAttrAccount as String] as? String
         else { return errSecParam }
+        let accessible = query[kSecAttrAccessible as String] as? String
         return lock.withLock {
-            guard var item = items[service]?[account] else { return errSecItemNotFound }
+            guard var item = items[service]?[account], accessible == nil || item.accessible == accessible else { return errSecItemNotFound }
             if let data = changes[kSecValueData as String] as? Data { item.data = data }
             if let accessible = changes[kSecAttrAccessible as String] as? String {
                 item.accessible = accessible

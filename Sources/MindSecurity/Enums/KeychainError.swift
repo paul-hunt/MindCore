@@ -18,6 +18,11 @@ public enum KeychainError: Error, Sendable, Equatable {
     /// The process lacks the entitlements the data protection keychain requires
     /// (e.g. an unsigned command-line test runner on macOS).
     case missingEntitlement
+    /// A different item is already stored for this account. Keys and the
+    /// state of an operation in progress are never replaced by others:
+    /// whoever stored the first must remove it explicitly (external review
+    /// MC-010, MC-011, MC-041).
+    case conflictingItem
     /// The stored item was not the expected data.
     case invalidItem
     /// The system random number generator failed.

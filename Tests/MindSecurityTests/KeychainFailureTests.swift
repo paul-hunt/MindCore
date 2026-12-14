@@ -60,12 +60,157 @@ struct KeychainFailureTests {
         #expect(faults.calls.filter { $0.operation == .add }.map(\.status) == [errSecSuccess, errSecNotAvailable, errSecSuccess])
     }
 
+    // MARK: Replacing and loading values (MC-044, MC-017, MC-042)
+
+    /// `replace` only ever touches a background-tier item: a strict one is
+    /// neither overwritten nor weakened.
+    @Test func replaceNeverTouchesAStrictItem() throws {
+        let account = KeyAccount(rawValue: "strict")
+        try keychain.add(Data([1]), account: account, tier: .strict)
+        #expect(throws: KeychainError.duplicateItem) { try keychain.replace(Data([2]), account: account) }
+        let item = try #require(memory.item(service: keychain.service, account: account))
+        #expect(item.hasAccessControl && item.data == Data([1]))
+    }
+
+    @Test func aStoredKeyOfTheWrongLengthIsReportedNotReplaced() throws {
+        try keychain.add(Data([1, 2, 3]), account: .databaseKey, tier: .background)
+        #expect(throws: KeychainError.invalidItem) { try keychain.loadOrCreateKey(account: .databaseKey, creationTier: .background) }
+        #expect(try keychain.read(account: .databaseKey) == Data([1, 2, 3]))
+    }
+
+    /// The creation tier applies to a new key only: an existing one keeps
+    /// its protection, and is never remade.
+    @Test func anExistingKeyKeepsItsProtection() throws {
+        let key = try keychain.loadOrCreateKey(account: .databaseKey, creationTier: .strict)
+        #expect(try keychain.loadOrCreateKey(account: .databaseKey, creationTier: .background) == key)
+        #expect(try #require(memory.item(service: keychain.service, account: .databaseKey)).hasAccessControl)
+    }
+
+    // MARK: Epoch keys (MC-010, MC-012)
+
+    private var epochs: EpochKeyStore { EpochKeyStore(keychain: keychain) }
+
+    @Test func anEpochKeyIsNeverReplacedByAnother() throws {
+        let first = KeyEpoch.generate(number: 3)
+        try epochs.save(first)
+        try epochs.save(first)
+        #expect(throws: KeychainError.conflictingItem) { try epochs.save(KeyEpoch.generate(number: 3)) }
+        #expect(try epochs.loadRoot(3)?.commitment == first.commitment)
+    }
+
+    /// With Strict Mode the stored key can't be read without asking: kept,
+    /// unchecked, and not replaced.
+    @Test func aStrictEpochKeyIsKeptUnchecked() throws {
+        let first = KeyEpoch.generate(number: 3)
+        try epochs.save(first)
+        try keychain.updateProtection(account: .epochRootKey(3), to: .userPresence, context: nil)
+        try epochs.save(KeyEpoch.generate(number: 3))
+        #expect(try epochs.loadRoot(3)?.commitment == first.commitment)
+    }
+
+    @Test func whetherAnEpochIsHeldIsNeverGuessed() throws {
+        faults.fail(.copyMatching, account: .epochRootKey(1))
+        #expect(throws: KeychainError.self) { try epochs.hasEpoch(1) }
+    }
+
+    /// The passcode copy: the same key is kept as it is, without deleting
+    /// it first; a different one the passcode opens is refused; only one
+    /// the passcode can't open (an earlier passcode's) is replaced.
+    @Test func thePasscodeCopyIsReplacedOnlyWhenItCantBeOpened() throws {
+        let epoch = KeyEpoch.generate(number: 2)
+        let account = KeyAccount.epochRootKey(2).passcodeCopy
+        try epochs.savePasscodeCopy(epoch, context: LAContext())
+        try epochs.savePasscodeCopy(epoch, context: LAContext())
+        #expect(!faults.calls.contains { $0.operation == .delete })
+
+        let passcodeCopy = { try epochs.loadRoot(2) { _ in memory.item(service: keychain.service, account: account)?.data }?.commitment }
+        #expect(throws: KeychainError.conflictingItem) { try epochs.savePasscodeCopy(KeyEpoch.generate(number: 2), context: LAContext()) }
+        #expect(try passcodeCopy() == epoch.commitment)
+
+        faults.fail(.copyMatching, account: account, with: errSecAuthFailed)
+        try epochs.savePasscodeCopy(epoch, context: LAContext())
+        #expect(faults.calls.filter { $0.operation == .delete }.count == 1)
+        #expect(try passcodeCopy() == epoch.commitment)
+    }
+
+    // MARK: Pending rotation (MC-011)
+
+    private var rotation: PendingEpochStore { PendingEpochStore(keychain: keychain) }
+
+    @Test func aPendingRotationIsNeverReplacedOrRemovedByAnother() throws {
+        let held = KeyEpoch.generate(number: 4)
+        let other = KeyEpoch.generate(number: 4)
+        try rotation.save(held)
+        try rotation.save(held)
+        #expect(throws: KeychainError.conflictingItem) { try rotation.save(other) }
+        #expect(throws: KeychainError.conflictingItem) { try rotation.delete(other) }
+        #expect(try rotation.load()?.commitment == held.commitment)
+
+        try rotation.delete(held)
+        #expect(try rotation.load() == nil)
+        try rotation.delete(held)
+        try rotation.save(other)
+        #expect(try rotation.load()?.commitment == other.commitment)
+    }
+
+    /// A save that fails stores nothing, and a later one succeeds.
+    @Test func aFailedRotationSaveLeavesNothingBehind() throws {
+        let epoch = KeyEpoch.generate(number: 4)
+        faults.fail(.add, account: .pendingEpoch)
+        #expect(throws: KeychainError.self) { try rotation.save(epoch) }
+        #expect(try rotation.load() == nil)
+        try rotation.save(epoch)
+        #expect(try rotation.load()?.commitment == epoch.commitment)
+    }
+
+    // MARK: Pending sync setup (external review MC-040, MC-041, MC-043, MC-045)
+
+    /// MC-041: another setup never replaces the one held, and nothing is
+    /// deleted on the way.
+    @Test func aHeldSetupIsNeverReplaced() throws {
+        let accountID = UUID()
+        let secret = RecoverySecret.generate()
+        let epoch = KeyEpoch.generate(number: 1)
+        try pending.save(secret: secret, epoch: epoch, accountID: accountID)
+        #expect(throws: KeychainError.conflictingItem) {
+            try pending.save(secret: RecoverySecret.generate(), epoch: KeyEpoch.generate(number: 1), accountID: accountID)
+        }
+        #expect(!faults.calls.contains { $0.operation == .delete })
+        let loaded = try #require(try pending.load(accountID: accountID))
+        #expect(loaded.secret.words == secret.words && loaded.epoch.commitment == epoch.commitment)
+
+        // Ended explicitly, a new one can start.
+        try pending.delete()
+        try savePending()
+    }
+
+    /// MC-043: a setup is loaded only for its own account.
+    @Test func aSetupLoadsOnlyForItsAccount() throws {
+        let accountID = UUID()
+        try pending.save(secret: RecoverySecret.generate(), epoch: KeyEpoch.generate(number: 1), accountID: accountID)
+        #expect(throws: KeychainError.conflictingItem) { try pending.load(accountID: UUID()) }
+        #expect(try pending.load(accountID: accountID) != nil)
+    }
+
+    /// A setup an earlier build held (version 1, no account) still finishes.
+    @Test func anEarlierSetupStillLoads() throws {
+        let secret = RecoverySecret.generate()
+        let epoch = KeyEpoch.generate(number: 1)
+        // Version 2 without its account ID is version 1.
+        try pending.save(secret: secret, epoch: epoch, accountID: UUID())
+        let current = try #require(memory.item(service: keychain.service, account: .pendingSyncSetup)).data
+        try pending.delete()
+        try keychain.add(Data([1]) + current.dropFirst(17), account: .pendingSyncSetup, tier: .strict)
+        let loaded = try #require(try pending.load(accountID: UUID()))
+        #expect(loaded.secret.words == secret.words && loaded.epoch.commitment == epoch.commitment)
+    }
+
     // MARK: Pending sync setup (external review MC-040, MC-045)
 
     private var pending: PendingSyncSetupStore { PendingSyncSetupStore(keychain: keychain) }
 
     private func savePending() throws {
-        try pending.save(secret: RecoverySecret.generate(), epoch: KeyEpoch.generate(number: 1))
+        try pending.save(secret: RecoverySecret.generate(), epoch: KeyEpoch.generate(number: 1), accountID: UUID())
     }
 
     /// A device with a passcode keeps the recovery secret strict.

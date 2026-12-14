@@ -34,8 +34,8 @@ struct KeychainStoreTests {
 
     @Test func loadOrCreateIsStable() throws {
         defer { try? store.delete(account: account) }
-        let first = try store.loadOrCreateKey(account: account, tier: .background)
-        let second = try store.loadOrCreateKey(account: account, tier: .background)
+        let first = try store.loadOrCreateKey(account: account, creationTier: .background)
+        let second = try store.loadOrCreateKey(account: account, creationTier: .background)
         #expect(first.count == 32)
         #expect(first == second)
     }

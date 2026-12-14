@@ -130,6 +130,61 @@ struct CaptureInboxTests {
         #expect(try inbox.pendingIDs().isEmpty)
     }
 
+    /// External review MC-028: removing the version imported never deletes
+    /// an autosave written after it was read.
+    @Test func anAutosaveAfterTheReadIsKept() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var capture = record("First words", saved: false)
+        try inbox.write(capture, to: inboxKey.publicKey)
+        let (read, version) = try inbox.read(id: capture.id, with: inboxKey)
+        #expect(read == capture)
+
+        capture.text = "First words, then more"
+        try inbox.write(capture, to: inboxKey.publicKey)
+        #expect(try !inbox.remove(id: capture.id, ifUnchanged: version))
+        #expect(try inbox.pendingIDs() == [capture.id])
+        #expect(try inbox.open(id: capture.id, with: inboxKey) == capture)
+
+        let (_, newer) = try inbox.read(id: capture.id, with: inboxKey)
+        #expect(try inbox.remove(id: capture.id, ifUnchanged: newer))
+        #expect(try inbox.pendingIDs().isEmpty)
+        #expect(try inbox.remove(id: capture.id, ifUnchanged: newer))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    /// A capture set aside by a remove the app didn't finish is put back,
+    /// to be imported again, not lost; one an autosave has since replaced
+    /// gives way to it.
+    @Test func aCaptureSetAsideIsPutBack() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let capture = record()
+        try inbox.write(capture, to: inboxKey.publicKey)
+        let aside = directory.appending(path: "\(capture.id.uuidString).\(UUID().uuidString).mmremoving")
+        try FileManager.default.moveItem(at: inbox.url(for: capture.id), to: aside)
+        #expect(try inbox.pendingIDs() == [capture.id])
+        #expect(try inbox.open(id: capture.id, with: inboxKey) == capture)
+
+        var newer = capture
+        newer.text = "Newer"
+        try FileManager.default.copyItem(at: inbox.url(for: capture.id), to: aside)
+        try inbox.write(newer, to: inboxKey.publicKey)
+        #expect(try inbox.pendingIDs() == [capture.id])
+        #expect(try inbox.open(id: capture.id, with: inboxKey) == newer)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 1)
+    }
+
+    /// External review MC-031: a folder whose setup stopped part-way is
+    /// finished by the next write.
+    @Test func aHalfMadeInboxIsFinished() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true)
+        try inbox.write(record(), to: inboxKey.publicKey)
+        var fresh = directory
+        fresh.removeAllCachedResourceValues()
+        #expect(try fresh.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
     @Test func inboxIsExcludedFromBackupAndHoldsNoPlaintext() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         try inbox.write(record(), to: inboxKey.publicKey)
