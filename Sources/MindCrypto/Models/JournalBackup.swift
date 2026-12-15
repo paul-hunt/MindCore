@@ -12,7 +12,7 @@ import Foundation
 ///     "MMBACKUP" | version (1 byte) | header length (4 bytes, big-endian) |
 ///     header (JSON) | [maker length (4 bytes) | maker (JSON)] | chunks
 ///
-/// The maker block is in version 4 files only, empty when unsigned.
+/// The maker block is in version 4 and 5 files, empty when unsigned.
 ///
 /// The contents are sealed under a random 256-bit content key, in chunks of
 /// up to 1 MiB with AES-256-GCM. Each chunk's nonce is its index, with a
@@ -39,10 +39,19 @@ import Foundation
 /// the version byte and the header's hash with its hybrid key (ECDSA P-256
 /// and ML-DSA-65, `HybridPublicKey`), so a restore can tell a backup made
 /// by one of the person's devices from one written by anyone who knows the
-/// recovery public key (SECURITY_DESIGN.md §10.1). Through the header hash,
-/// which every chunk authenticates, the signature covers the contents too.
-/// The block itself isn't covered by the chunks: removing or replacing it
-/// only makes the backup one whose maker can't be checked.
+/// recovery public key (SECURITY_DESIGN.md §10.1). It covers the header
+/// (backup ID, recipients and so on) but not the encrypted chunks: anyone
+/// holding the content key (the 24 words, or a device with the epoch) could
+/// put other contents under a version 4 maker's signature.
+///
+/// Version 5 signs after sealing, over the version byte, the header's hash,
+/// the SHA-256 of the encrypted chunks as stored, and the device ID, under
+/// its own label (external review MC-008): the maker vouches for the
+/// contents too. The maker block itself isn't covered: removing or
+/// replacing it only makes the backup one whose maker can't be checked.
+///
+/// Readers refuse a header over 64 KiB or with more than 8 recipients, and
+/// a chunk longer than a full one (external review MC-014).
 public struct JournalBackup: Sendable {
     public struct Header: Sendable, Hashable, Codable {
         public let backupID: UUID
@@ -62,7 +71,7 @@ public struct JournalBackup: Sendable {
         case epoch(number: UInt32, sealedKey: Data)
     }
 
-    /// Who made a version 4 backup: a device ID and its hybrid signature
+    /// Who made a version 4 or 5 backup: a device ID and its hybrid signature
     /// over `makerSignedContent`. Which device that is, and whether to
     /// trust it, is for the restoring device to settle from keys it has
     /// verified (its device list, or its own identity).
@@ -72,9 +81,15 @@ public struct JournalBackup: Sendable {
     }
 
     static let magic = Data("MMBACKUP".utf8)
-    static let version: UInt8 = 4
-    static let readableVersions: Set<UInt8> = [1, 2, 3, 4]
+    static let version: UInt8 = 5
+    static let readableVersions: Set<UInt8> = [1, 2, 3, 4, 5]
+    /// Version 4's maker label: header only.
     static let makerLabel = Data("milliMind.v1.backup-maker".utf8)
+    /// Version 5's: header and encrypted chunks.
+    static let contentsMakerLabel = Data("milliMind.v2.backup-maker".utf8)
+    /// Far more than two recipients' keys need.
+    static let maximumHeaderSize = 64 * 1024
+    static let maximumRecipients = 8
     /// Far more than a device ID and a hybrid signature need.
     static let maximumMakerSize = 16 * 1024
     static let chunkSize = 1 << 20
@@ -115,8 +130,9 @@ public struct JournalBackup: Sendable {
     }
 
     /// `version` 1 seals to a P-256 recovery key, as the first builds did,
-    /// 2 without the version bound in, and 3 without a maker block: only so
-    /// tests can prove those files still open.
+    /// 2 without the version bound in, 3 without a maker block, and 4 with
+    /// a maker who signs the header only: only so tests can prove those
+    /// files still open.
     static func seal(
         _ contents: Data,
         recordCount: Int,
@@ -149,6 +165,20 @@ public struct JournalBackup: Sendable {
 
         let header = Header(backupID: backupID, createdAt: createdAt, accountID: accountID, recordCount: recordCount, recipients: recipients)
         let headerData = try encoder.encode(header)
+
+        // The chunks first, so a version 5 maker can sign them.
+        let aad = Self.associatedData(header: headerData, version: version)
+        let chunks = stride(from: 0, to: max(contents.count, 1), by: chunkSize).map { start in
+            contents.subdata(in: start..<min(start + chunkSize, contents.count))
+        }
+        var body = Data()
+        for (index, chunk) in chunks.enumerated() {
+            let box = try AES.GCM.seal(chunk, using: contentKey, nonce: nonce(index, last: index == chunks.count - 1), authenticating: aad)
+            let sealed = box.ciphertext + box.tag
+            body.append(bigEndian(UInt32(sealed.count)))
+            body.append(sealed)
+        }
+
         var out = magic
         out.append(version)
         out.append(bigEndian(UInt32(headerData.count)))
@@ -156,23 +186,13 @@ public struct JournalBackup: Sendable {
         if version >= 4 {
             var block = Data()
             if let maker {
-                let signed = makerSignedContent(header: headerData, version: version, deviceID: maker.deviceID)
+                let signed = makerSignedContent(header: headerData, version: version, deviceID: maker.deviceID, body: body)
                 block = try encoder.encode(Maker(deviceID: maker.deviceID, signature: try maker.hybridSigningKey.signature(for: signed)))
             }
             out.append(bigEndian(UInt32(block.count)))
             out.append(block)
         }
-
-        let aad = Self.associatedData(header: headerData, version: version)
-        let chunks = stride(from: 0, to: max(contents.count, 1), by: chunkSize).map { start in
-            contents.subdata(in: start..<min(start + chunkSize, contents.count))
-        }
-        for (index, chunk) in chunks.enumerated() {
-            let box = try AES.GCM.seal(chunk, using: contentKey, nonce: nonce(index, last: index == chunks.count - 1), authenticating: aad)
-            let sealed = box.ciphertext + box.tag
-            out.append(bigEndian(UInt32(sealed.count)))
-            out.append(sealed)
-        }
+        out.append(body)
         return out
     }
 
@@ -197,7 +217,7 @@ public struct JournalBackup: Sendable {
         offset += 1
         let length = Int(Self.readUInt32(bytes, at: offset))
         offset += 4
-        guard length > 0, offset + length <= bytes.count else { throw MindCryptoError.invalidBackup }
+        guard length > 0, length <= Self.maximumHeaderSize, offset + length <= bytes.count else { throw MindCryptoError.invalidBackup }
         headerData = bytes.subdata(in: bytes.startIndex + offset ..< bytes.startIndex + offset + length)
         offset += length
         var maker: Maker?
@@ -220,14 +240,17 @@ public struct JournalBackup: Sendable {
         } catch {
             throw MindCryptoError.invalidBackup
         }
+        guard header.recipients.count <= Self.maximumRecipients else { throw MindCryptoError.invalidBackup }
     }
 
     /// Whether the device with `keys` signed this backup: its maker block
     /// names that device and holds both halves of a valid signature by it.
-    /// `false` for an unsigned backup, or one from before version 4.
+    /// `false` for an unsigned backup, or one from before version 4. From
+    /// version 5 that vouches for the encrypted contents; in version 4, for
+    /// the header only (see the type's notes).
     public func isMade(by keys: DevicePublicKeys) -> Bool {
         guard let maker, maker.deviceID == keys.deviceID else { return false }
-        let signed = Self.makerSignedContent(header: headerData, version: version, deviceID: maker.deviceID)
+        let signed = Self.makerSignedContent(header: headerData, version: version, deviceID: maker.deviceID, body: body)
         return keys.hybridSigningKey.isValidSignature(maker.signature, for: signed)
     }
 
@@ -280,7 +303,7 @@ public struct JournalBackup: Sendable {
             guard !sawLast, offset + 4 <= body.count else { throw MindCryptoError.invalidBackup }
             let length = Int(Self.readUInt32(body, at: offset))
             offset += 4
-            guard length >= 16, offset + length <= body.count else { throw MindCryptoError.invalidBackup }
+            guard length >= 16, length <= Self.chunkSize + 16, offset + length <= body.count else { throw MindCryptoError.invalidBackup }
             let sealed = body.subdata(in: body.startIndex + offset ..< body.startIndex + offset + length)
             offset += length
             let isLast = offset == body.count
@@ -302,12 +325,13 @@ public struct JournalBackup: Sendable {
     }
 
     /// What the maker signs: a label, the version byte, the hash every chunk
-    /// authenticates (so the header and, through it, the contents), and its
-    /// own device ID.
-    static func makerSignedContent(header: Data, version: UInt8, deviceID: UUID) -> Data {
-        var data = makerLabel
+    /// authenticates (so the header), from version 5 the SHA-256 of the
+    /// encrypted chunks as stored, and its own device ID.
+    static func makerSignedContent(header: Data, version: UInt8, deviceID: UUID, body: Data) -> Data {
+        var data = version >= 5 ? contentsMakerLabel : makerLabel
         data.append(version)
         data.append(associatedData(header: header, version: version))
+        if version >= 5 { data.append(Data(SHA256.hash(data: body))) }
         data.append(deviceID.rawBytes)
         return data
     }

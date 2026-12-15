@@ -44,8 +44,13 @@ struct JournalBackupTests {
         // Not a backup at all, or from a newer version.
         #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(Data("hello".utf8)) }
         var newer = file
-        newer[8] = 5
+        newer[8] = 6
         #expect(throws: MindCryptoError.unsupportedBackupVersion) { try JournalBackup(newer) }
+        // Relabelled as version 4, whose maker signs less: the contents
+        // no longer open, as the version is bound into every chunk.
+        var older = file
+        older[8] = 4
+        #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(older).open(with: secret) }
     }
 
     @Test func versionOneBackupsToTheOlderP256KeyStillOpen() throws {
@@ -59,7 +64,7 @@ struct JournalBackupTests {
 
     @Test func newBackupsAreXWingAndRefuseTheOlderKey() throws {
         let file = try JournalBackup.seal(Data("x".utf8), recordCount: 1, recoveryPublicKey: secret.envelopePublicKey)
-        #expect(file[8] == 4)
+        #expect(file[8] == 5)
         guard case .recovery(let publicKey, let encapsulatedKey, _)? = try JournalBackup(file).header.recipients.first else {
             Issue.record("No recovery recipient")
             return
@@ -104,7 +109,7 @@ struct JournalBackupTests {
         let contents = Data("Signed by the device that made it.".utf8)
         let file = try JournalBackup.seal(contents, recordCount: 1, recoveryPublicKey: secret.envelopePublicKey, epoch: epoch, maker: maker)
         let backup = try JournalBackup(file)
-        #expect(backup.version == 4)
+        #expect(backup.version == 5)
         #expect(backup.maker?.deviceID == maker.deviceID)
         #expect(backup.isMade(by: maker.publicKeys))
         #expect(try backup.open(with: secret) == contents)
@@ -122,7 +127,7 @@ struct JournalBackupTests {
     /// for the person's device; nor does a real signature moved onto it.
     @Test func aBackupWrittenToTheRecoveryKeyByAnyoneElseDoesntPassForTheMakers() throws {
         let unsigned = try JournalBackup(try JournalBackup.seal(Data("Not yours.".utf8), recordCount: 1, recoveryPublicKey: secret.envelopePublicKey))
-        #expect(unsigned.version == 4 && unsigned.maker == nil)
+        #expect(unsigned.version == 5 && unsigned.maker == nil)
         #expect(!unsigned.isMade(by: maker.publicKeys))
         #expect(try unsigned.open(with: secret) == Data("Not yours.".utf8))
 
@@ -166,7 +171,91 @@ struct JournalBackupTests {
         #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(long) }
     }
 
-    /// The maker block of a version 4 file, and the file with it replaced.
+    /// External review MC-008: from version 5 the maker signs the encrypted
+    /// contents, so other contents sealed under the same header and content
+    /// key (by someone holding the words or the epoch) don't pass for the
+    /// maker's. In version 4 the signature covers the header only.
+    @Test func theMakerVouchesForTheContentsFromVersionFive() throws {
+        for version: UInt8 in [4, 5] {
+            let file = try JournalBackup.seal(Data("Yours.".utf8), recordCount: 1, recoveryPublicKey: secret.envelopePublicKey,
+                                              epoch: epoch, accountID: nil, createdAt: .now, version: version, maker: maker)
+            let real = try JournalBackup(file)
+            #expect(real.isMade(by: maker.publicKeys))
+
+            // The content key, from the epoch's recipient, and other
+            // contents sealed with it in place of the real chunks.
+            let key = try Self.contentKey(of: real, epoch: epoch)
+            let headerData = Self.headerData(of: file)
+            let box = try AES.GCM.seal(Data("Not yours.".utf8), using: key, nonce: JournalBackup.nonce(0, last: true),
+                                       authenticating: JournalBackup.associatedData(header: headerData, version: version))
+            let start = Self.bodyStart(of: file)
+            var swapped = file.prefix(start)
+            swapped.append(JournalBackup.bigEndian(UInt32(box.ciphertext.count + 16)))
+            swapped.append(box.ciphertext + box.tag)
+
+            let backup = try JournalBackup(swapped)
+            #expect(try backup.open(with: secret) == Data("Not yours.".utf8))
+            #expect(backup.maker?.deviceID == maker.deviceID)
+            #expect(backup.isMade(by: maker.publicKeys) == (version == 4))
+        }
+    }
+
+    /// External review MC-014: bounds on what a reader takes.
+    @Test func oversizedHeadersRecipientsAndChunksAreRefused() throws {
+        let file = try JournalBackup.seal(Data("x".utf8), recordCount: 1, recoveryPublicKey: secret.envelopePublicKey, epoch: epoch, maker: maker)
+
+        // A chunk longer than a full one, properly sealed with the content key.
+        let key = try Self.contentKey(of: try JournalBackup(file), epoch: epoch)
+        let box = try AES.GCM.seal(Data(count: JournalBackup.chunkSize + 1), using: key, nonce: JournalBackup.nonce(0, last: true),
+                                   authenticating: JournalBackup.associatedData(header: Self.headerData(of: file), version: 5))
+        var long = file.prefix(Self.bodyStart(of: file))
+        long.append(JournalBackup.bigEndian(UInt32(box.ciphertext.count + 16)))
+        long.append(box.ciphertext + box.tag)
+        #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(long).open(with: epoch) }
+
+        // A header over 64 KiB, and one with too many recipients.
+        func withHeader(_ header: Data) -> Data {
+            var out = JournalBackup.magic
+            out.append(5)
+            out.append(JournalBackup.bigEndian(UInt32(header.count)))
+            out.append(header)
+            out.append(file.suffix(from: Self.headerEnd(of: file)))
+            return out
+        }
+        let original = try JSONSerialization.jsonObject(with: Self.headerData(of: file)) as! [String: Any]
+        var padded = original
+        padded["padding"] = String(repeating: "x", count: JournalBackup.maximumHeaderSize)
+        #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(withHeader(try JSONSerialization.data(withJSONObject: padded))) }
+        var crowded = original
+        let recipients = try #require(original["recipients"] as? [Any])
+        crowded["recipients"] = Array(repeating: recipients[0], count: JournalBackup.maximumRecipients + 1)
+        #expect(throws: MindCryptoError.invalidBackup) { try JournalBackup(withHeader(try JSONSerialization.data(withJSONObject: crowded))) }
+        crowded["recipients"] = Array(repeating: recipients[0], count: JournalBackup.maximumRecipients)
+        #expect(try JournalBackup(withHeader(try JSONSerialization.data(withJSONObject: crowded))).header.recipients.count == JournalBackup.maximumRecipients)
+    }
+
+    /// The content key, from a backup's epoch recipient.
+    static func contentKey(of backup: JournalBackup, epoch: KeyEpoch) throws -> SymmetricKey {
+        guard case .epoch(let number, let sealedKey)? = backup.header.recipients.last else { throw MindCryptoError.invalidBackup }
+        return SymmetricKey(data: try AES.GCM.open(AES.GCM.SealedBox(combined: sealedKey), using: epoch.key(for: .backups),
+                                                   authenticating: backup.header.backupID.rawBytes + JournalBackup.bigEndian(number)))
+    }
+
+    static func headerData(of file: Data) -> Data {
+        file.subdata(in: 13..<headerEnd(of: file))
+    }
+
+    static func headerEnd(of file: Data) -> Int {
+        13 + Int(JournalBackup.readUInt32(file, at: 9))
+    }
+
+    /// Where the chunks start in a version 4 or 5 file.
+    static func bodyStart(of file: Data) -> Int {
+        let start = headerEnd(of: file)
+        return start + 4 + Int(JournalBackup.readUInt32(file, at: start))
+    }
+
+    /// The maker block of a version 4 or 5 file, and the file with it replaced.
     static func makerBlock(of file: Data) -> Data {
         let start = 13 + Int(JournalBackup.readUInt32(file, at: 9))
         let length = Int(JournalBackup.readUInt32(file, at: start))

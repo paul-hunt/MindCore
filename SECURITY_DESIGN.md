@@ -702,7 +702,7 @@ A hybrid signature is valid only if both the ECDSA P-256 and the ML-DSA-65 halve
 - the recovery key certificate (`RecoveryKeyCertificate`);
 - compaction records (`CompactionRecord`);
 - checkpoint records (`CheckpointRecord`);
-- backups, by the device that made them (`JournalBackup`, version 4, section 10.1).
+- backups, by the device that made them (`JournalBackup`, versions 4 and 5, section 10.1).
 
 **Server behaviour.** Where the server sees a hybrid signature and the signer's keys, it checks **both** halves and refuses if either fails: device-list entries and their recovery proofs (section 4) and compaction records (section 7.6). It uses the runtime's own WebCrypto ML-DSA-65 (pure ML-DSA with an empty context, as CryptoKit signs; Cloudflare's `webcrypto_modern_algorithms` compatibility flag), and refuses every signature if the runtime can't verify ML-DSA. Verification takes about 0.1 ms per signature. It checks the recovery certificate's size only, and never sees checkpoint records, which are encrypted. Devices check both halves of everything themselves, and the security rests on their check.
 
@@ -730,14 +730,16 @@ A hybrid signature is valid only if both the ECDSA P-256 and the ML-DSA-65 halve
 chunk = BE32(sealed length) ‖ ciphertext ‖ tag (16)
 ```
 
-The maker block is in version 4 files only; its length is 0 when the backup is unsigned.
+The maker block is in version 4 and 5 files; its length is 0 when the backup is unsigned.
+
+**Limits.** A reader refuses a header over 64 KiB, more than 8 recipients, and a chunk whose sealed length is under 16 bytes or over a full chunk's (1 MiB + 16).
 
 **Header** (JSON, sorted keys, millisecond dates), in the clear but authenticated: `backupID` (random UUID), `createdAt`, optional `accountID`, `recordCount`, and `recipients`. What the contents are is up to the caller.
 
 **Content encryption.** A random 256-bit content key. The contents are split into chunks of up to 1 MiB, each sealed with AES-256-GCM:
 
 - nonce: 12 bytes, the chunk index as `BE64` in bytes 4 to 11, and `0x80` in byte 0 on the last chunk (bytes 1 to 3 are zero);
-- associated data: versions 3 and 4, `SHA-256(version byte ‖ header JSON)`; versions 1 and 2, `SHA-256(header JSON)`.
+- associated data: from version 3, `SHA-256(version byte ‖ header JSON)`; versions 1 and 2, `SHA-256(header JSON)`.
 
 Chunks therefore cannot be reordered, dropped, cut short or moved to another backup: a file cut at a chunk boundary fails, because its new last chunk was not sealed with the last-chunk flag, and trailing data after the last chunk is refused. In version 3 the version byte is also bound in, so a file cannot be relabelled as an older version to get past a reader that would refuse it. Empty contents still produce one (empty) chunk.
 
@@ -753,17 +755,18 @@ Chunks therefore cannot be reordered, dropped, cut short or moved to another bac
 | 1 | P-256 HPKE | SHA-256 of header | No (read only) |
 | 2 | X-Wing HPKE | SHA-256 of header | No (read only) |
 | 3 | X-Wing HPKE | SHA-256 of version byte and header | No (read only) |
-| 4 | X-Wing HPKE | SHA-256 of version byte and header | Yes, with a maker block |
+| 4 | X-Wing HPKE | SHA-256 of version byte and header | No (read only); maker signs the header |
+| 5 | X-Wing HPKE | SHA-256 of version byte and header | Yes; maker signs the header and the encrypted chunks |
 
-**The maker** (version 4). The recovery recipient is anonymous HPKE to a public key that the server and every backup header reveal, so anyone who knows it can write a complete backup the words open. The device that makes a backup therefore signs it: the maker block is `{"deviceID", "signature"}`, the signature hybrid (ECDSA P-256 and ML-DSA-65, section 9.2) over
+**The maker** (versions 4 and 5). The recovery recipient is anonymous HPKE to a public key that the server and every backup header reveal, so anyone who knows it can write a complete backup the words open. The device that makes a backup therefore signs it: the maker block is `{"deviceID", "signature"}`, the signature hybrid (ECDSA P-256 and ML-DSA-65, section 9.2). In version 5 it is made after the chunks are sealed, over
 
 ```
-"milliMind.v1.backup-maker" ‖ version (1) ‖ SHA-256(version byte ‖ header JSON) ‖ deviceID (16)
+"milliMind.v2.backup-maker" ‖ version (1) ‖ SHA-256(version byte ‖ header JSON) ‖ SHA-256(chunks as stored) ‖ deviceID (16)
 ```
 
-The hash is the one every chunk authenticates, so the signature covers the header and, through the content key's AEAD, the contents. The block itself is outside the chunks' associated data: removing it or putting another in its place makes a backup whose maker can't be checked, never one that passes for another maker. `isMade(by:)` checks the block against a device's public keys; MindCore does not decide whose keys to trust. milliMind checks against keys the restoring device has verified: its own identity ("made by this iPhone"), then, when the backup's account is its sync account, the device list it verifies (a listed device, or a revoked one, by name). Anything else, including every unsigned backup from before version 4, is shown as "couldn't check which device made this backup" and still restores. A device that doesn't sync signs with the same identity it would use for sync, made for the purpose, so its backups can be checked on that device and, after it turns sync on, on the journal's other devices; another device without sync can't check them.
+so it vouches for the header and the exact encrypted contents. In version 4 it is over `"milliMind.v1.backup-maker" ‖ version (1) ‖ SHA-256(version byte ‖ header JSON) ‖ deviceID (16)`: the header only. The chunks authenticate the header hash, but anyone holding the content key (the 24 words, or a device holding the backup's epoch) can seal other contents under the same header, and a version 4 maker's signature still checks out on them (external review MC-008). Such a holder already controls the journal, so version 4 backups still restore and still show their maker, but what that proves is narrower. Relabelling a version 5 file as version 4 doesn't get round this: the version byte is bound into every chunk. The block itself is outside the chunks' associated data: removing it or putting another in its place makes a backup whose maker can't be checked, never one that passes for another maker. `isMade(by:)` checks the block against a device's public keys; MindCore does not decide whose keys to trust. milliMind checks against keys the restoring device has verified: its own identity ("made by this iPhone"), then, when the backup's account is its sync account, the device list it verifies (a listed device, or a revoked one, by name). Anything else, including every unsigned backup from before version 4, is shown as "couldn't check which device made this backup" and still restores. A device that doesn't sync signs with the same identity it would use for sync, made for the purpose, so its backups can be checked on that device and, after it turns sync on, on the journal's other devices; another device without sync can't check them.
 
-Version 3 is version 2's encryption with the version bound in. Version 4 is version 3 with the maker block; readers that stop at version 3 refuse it as newer. It is written because the contents gained records that readers limited to version 2 would only partly restore; those readers refuse it as newer (`unsupportedBackupVersion`) instead. Writing a new backup to a P-256 recovery key is refused (`legacyRecoveryKey`). Backups are local files; MindAPI has no endpoint that uploads them.
+Version 3 is version 2's encryption with the version bound in. Version 4 is version 3 with the maker block; readers that stop at version 3 refuse it as newer. Version 5 changes only what the maker signs; readers that stop at version 4 (TestFlight builds before December 15, 2026) refuse it as newer. Version 3 was first written because the contents gained records that readers limited to version 2 would only partly restore; those readers refuse it as newer (`unsupportedBackupVersion`) instead. Writing a new backup to a P-256 recovery key is refused (`legacyRecoveryKey`). Backups are local files; MindAPI has no endpoint that uploads them.
 
 ### 10.2 Direct device transfer
 
@@ -1048,6 +1051,7 @@ These strings are part of the formats. Changing one would make existing data unr
 | `milliMind.v2.session-space-backup`, `milliMind.v1.session-space-backup` | Session space key copy HPKE info | `WrappedSessionSpaceKey.swift` |
 | `MMBACKUP`, `milliMind backup v2`, `milliMind backup v1` | Backup magic and HPKE info | `JournalBackup.swift` |
 | `milliMind.v1.backup-maker` | Backup maker signed content (version 4) | `JournalBackup.swift` |
+| `milliMind.v2.backup-maker` | Backup maker signed content (version 5) | `JournalBackup.swift` |
 | `MMCI`, `milliMind capture inbox v2`, `milliMind capture inbox v1` | Capture file magic and HPKE info | `CaptureSealer.swift` |
 | `millimind-transfer:1:` | Transfer QR prefix | `TransferCode.swift` |
 | `milliMind transfer v3`, `sender to receiver`, `receiver to sender` | Transfer HKDF salt prefix (before the ID and both greetings; `v2` without commitments, and `v1` without greetings, earlier in December 2026) and info | `TransferChannel.swift` |
