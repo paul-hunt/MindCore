@@ -39,9 +39,11 @@ public struct RecoveryEnvelope: Sendable, Hashable, Codable {
         self.certificate = certificate
     }
 
-    /// Locks `epoch` to the certified recovery public key. Check the
-    /// certificate against the verified device list first.
-    public static func seal(_ epoch: KeyEpoch, to certificate: RecoveryKeyCertificate) throws -> RecoveryEnvelope {
+    /// Locks `epoch` to the certified recovery public key, unchecked.
+    /// Outside MindCore, seal with `seal(_:to:verifiedBy:)` (MindSync),
+    /// which checks the certificate and the epoch against the verified
+    /// device list first (external review MC-020).
+    package static func seal(_ epoch: KeyEpoch, to certificate: RecoveryKeyCertificate) throws -> RecoveryEnvelope {
         let sealed = try PostQuantumKEM.seal(try plaintext(epoch), to: certificate.envelopePublicKey, info: hpkeInfo,
                                              authenticating: associatedData(accountID: certificate.accountID, epochNumber: epoch.number))
         return RecoveryEnvelope(accountID: certificate.accountID, epochNumber: epoch.number, sealedBox: sealed.ciphertext,

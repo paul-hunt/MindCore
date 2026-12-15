@@ -31,4 +31,7 @@ public enum EnvelopeRejection: Error, Sendable, Equatable {
     /// kind of record this device knows belongs under another key
     /// (`RecordDomains`).
     case wrongKeyDomain
+    /// The record names a device-list head from before its author was
+    /// added, which its author never saw.
+    case beforeAuthorAdded
 }

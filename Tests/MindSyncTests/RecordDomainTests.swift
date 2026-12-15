@@ -37,7 +37,7 @@ struct RecordDomainTests {
     }
 
     func read(_ envelope: SyncEnvelope, checkpoint: SyncCheckpoint? = nil) -> EnvelopeReading {
-        EnvelopeReader.read(envelope, accountID: accountID, list: list, checkpoint: checkpoint, domains: domains) { $0 == 1 ? backgroundEpoch : nil }
+        EnvelopeReader.read(envelope, list: list, checkpoint: checkpoint, domains: domains) { $0 == 1 ? backgroundEpoch : nil }
     }
 
     /// How a build before separate domains opens an envelope: the

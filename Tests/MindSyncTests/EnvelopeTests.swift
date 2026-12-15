@@ -13,11 +13,14 @@ struct EnvelopeTests {
     let mac: DeviceIdentity
     let epoch = KeyEpoch.generate(number: 1)
     let list: VerifiedDeviceList
+    /// The list before the Mac was added.
+    let genesisHead: DeviceListHead
 
     init() throws {
         phone = try DeviceIdentity.generate(deviceID: UUID(), preferSecureEnclave: false)
         mac = try DeviceIdentity.generate(deviceID: UUID(), preferSecureEnclave: false)
         let genesis = try DeviceListAuthor.genesis(accountID: accountID, identity: phone, recoverySigningKey: RecoverySecret.generate().hybridSigningKey, epoch: epoch)
+        genesisHead = genesis.list.head
         list = try DeviceListAuthor.addDevice(mac.publicKeys, details: nil, epoch: epoch, to: genesis.list, signer: .device(phone)).list
     }
 
@@ -29,7 +32,7 @@ struct EnvelopeTests {
     var backgroundEpoch: KeyEpoch { KeyEpoch(number: 1, rootKey: SymmetricKey(data: epoch.rootKeyMaterial)) }
 
     func read(_ envelope: SyncEnvelope, checkpoint: SyncCheckpoint? = nil, in list: VerifiedDeviceList? = nil, keys: KeyEpoch? = nil) -> EnvelopeReading {
-        EnvelopeReader.read(envelope, accountID: accountID, list: list ?? self.list, checkpoint: checkpoint) { $0 == 1 ? (keys ?? backgroundEpoch) : nil }
+        EnvelopeReader.read(envelope, list: list ?? self.list, checkpoint: checkpoint) { $0 == 1 ? (keys ?? backgroundEpoch) : nil }
     }
 
     @Test func anotherDeviceReadsWhatThisOneWrote() throws {
@@ -106,8 +109,65 @@ struct EnvelopeTests {
         let header = EnvelopeHeader(authorDeviceID: mac.deviceID, deviceSeq: 1, prevEnvelopeHash: SyncCheckpoint.genesisHash, keyEpoch: 1)
         #expect(read(SyncEnvelope(header: header, ciphertext: sealed.ciphertext, signature: sealed.signature)) == .rejected(.badSignature))
 
-        // Moved to another account.
-        #expect(EnvelopeReader.read(sealed, accountID: UUID(), list: list, checkpoint: nil) { _ in epoch } == .rejected(.badSignature))
+        // Moved to another account: the same device and keys, another
+        // account's list (the reader takes the account from the list).
+        let elsewhere = try DeviceListAuthor.genesis(accountID: UUID(), identity: phone, recoverySigningKey: RecoverySecret.generate().hybridSigningKey, epoch: epoch).list
+        #expect(read(sealed, in: elsewhere) == .rejected(.badSignature))
+    }
+
+    /// External review MC-019, MC-022 and the writer's side of MC-018:
+    /// the checked seal writes only what this device's own list allows.
+    @Test func theCheckedSealWritesOnlyWhatTheListAllows() throws {
+        let sealed = try EnvelopeAuthor.seal(record(), list: list, identity: phone, epoch: epoch, after: nil)
+        if case .record = read(sealed.envelope) {} else { Issue.record("Not accepted") }
+        // A background load of the current epoch is enough.
+        _ = try EnvelopeAuthor.seal(record(), list: list, identity: mac, epoch: backgroundEpoch, after: nil)
+
+        let stranger = try DeviceIdentity.generate(deviceID: UUID(), preferSecureEnclave: false)
+        #expect(throws: MindSyncError.notListed) { try EnvelopeAuthor.seal(record(), list: list, identity: stranger, epoch: epoch, after: nil) }
+        // Another epoch 1, and one the list hasn't got.
+        #expect(throws: MindSyncError.notCurrentEpoch) { try EnvelopeAuthor.seal(record(), list: list, identity: phone, epoch: .generate(number: 1), after: nil) }
+        #expect(throws: MindSyncError.notCurrentEpoch) { try EnvelopeAuthor.seal(record(), list: list, identity: phone, epoch: .generate(number: 2), after: nil) }
+        // A head that isn't the list's, older or unknown.
+        #expect(throws: MindSyncError.notListHead) { try EnvelopeAuthor.seal(record(head: genesisHead), list: list, identity: phone, epoch: epoch, after: nil) }
+        #expect(throws: MindSyncError.notListHead) {
+            try EnvelopeAuthor.seal(record(head: DeviceListHead(seq: 9, entryHash: Data(repeating: 1, count: 32))), list: list, identity: phone, epoch: epoch, after: nil)
+        }
+
+        // After a removal, nothing until the keys are rotated.
+        let removed = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 0, lastAcceptedEnvelopeHash: SyncCheckpoint.genesisHash, in: list, signer: .device(phone)).list
+        #expect(throws: MindSyncError.rotationRequired) { try EnvelopeAuthor.seal(record(head: removed.head), list: removed, identity: phone, epoch: epoch, after: nil) }
+        let second = KeyEpoch.generate(number: 2)
+        let rotated = try DeviceListAuthor.rotateEpoch(to: second, in: removed, signer: .device(phone)).list
+        #expect(throws: MindSyncError.notCurrentEpoch) { try EnvelopeAuthor.seal(record(head: rotated.head), list: rotated, identity: phone, epoch: epoch, after: nil) }
+        _ = try EnvelopeAuthor.seal(record(head: rotated.head), list: rotated, identity: phone, epoch: second, after: nil)
+
+        // After new recovery words, nothing until the keys are rotated
+        // (SECURITY_DESIGN.md §6.5).
+        let newWords = try DeviceListAuthor.rotateRecovery(to: RecoverySecret.generate().hybridSigningKey, in: rotated, signer: .device(phone)).list
+        #expect(throws: MindSyncError.rotationRequired) { try EnvelopeAuthor.seal(record(head: newWords.head), list: newWords, identity: phone, epoch: second, after: nil) }
+        let third = KeyEpoch.generate(number: 3)
+        let renewed = try DeviceListAuthor.rotateEpoch(to: third, in: newWords, signer: .device(phone)).list
+        _ = try EnvelopeAuthor.seal(record(head: renewed.head), list: renewed, identity: phone, epoch: third, after: nil)
+    }
+
+    /// External review MC-018: a record can't name a device-list head from
+    /// before its author was added, even once the author is removed.
+    @Test func aRecordFromBeforeItsAuthorJoinedIsRefused() throws {
+        // The Mac was added at position 2.
+        let early = try EnvelopeAuthor.seal(record(head: genesisHead), accountID: accountID, identity: mac, epoch: epoch, after: nil)
+        #expect(read(early.envelope) == .rejected(.beforeAuthorAdded))
+        // The phone, there from the start, may.
+        let phones = try EnvelopeAuthor.seal(record(head: genesisHead), accountID: accountID, identity: phone, epoch: epoch, after: nil)
+        if case .record = read(phones.envelope) {} else { Issue.record("Not accepted") }
+
+        // Removed, keeping that envelope: still refused.
+        let removed = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 1, lastAcceptedEnvelopeHash: early.checkpoint.envelopeHash, in: list, signer: .device(phone)).list
+        #expect(removed.revoked[mac.deviceID]?.addedAtSeq == 2)
+        #expect(read(early.envelope, in: removed) == .rejected(.beforeAuthorAdded))
+        let onTime = try EnvelopeAuthor.seal(record(), accountID: accountID, identity: mac, epoch: epoch, after: nil)
+        let keptList = try DeviceListAuthor.revokeDevice(mac.deviceID, lastAcceptedDeviceSeq: 1, lastAcceptedEnvelopeHash: onTime.checkpoint.envelopeHash, in: list, signer: .device(phone)).list
+        if case .record = read(onTime.envelope, in: keptList) {} else { Issue.record("Not accepted") }
     }
 
     @Test func keysMustMatchTheListsCommitment() throws {
@@ -170,16 +230,16 @@ struct EnvelopeTests {
 
         // Written under epoch 1 before the phone saw the rotation: fine.
         let before = try EnvelopeAuthor.seal(record(), accountID: accountID, identity: phone, epoch: epoch, after: nil)
-        guard case .record = EnvelopeReader.read(before.envelope, accountID: accountID, list: rotated, checkpoint: nil, epoch: keys) else {
+        guard case .record = EnvelopeReader.read(before.envelope, list: rotated, checkpoint: nil, epoch: keys) else {
             Issue.record("Old envelope from before the rotation should be readable")
             return
         }
         // Under epoch 1 by an author that had seen the rotation: refused.
         let stale = try EnvelopeAuthor.seal(record(head: rotated.head), accountID: accountID, identity: phone, epoch: epoch, after: before.checkpoint)
-        #expect(EnvelopeReader.read(stale.envelope, accountID: accountID, list: rotated, checkpoint: before.checkpoint, epoch: keys) == .rejected(.staleEpoch))
+        #expect(EnvelopeReader.read(stale.envelope, list: rotated, checkpoint: before.checkpoint, epoch: keys) == .rejected(.staleEpoch))
         // Under epoch 2: fine.
         let fresh = try EnvelopeAuthor.seal(record(head: rotated.head), accountID: accountID, identity: phone, epoch: epoch2, after: before.checkpoint)
-        if case .record = EnvelopeReader.read(fresh.envelope, accountID: accountID, list: rotated, checkpoint: before.checkpoint, epoch: keys) {} else {
+        if case .record = EnvelopeReader.read(fresh.envelope, list: rotated, checkpoint: before.checkpoint, epoch: keys) {} else {
             Issue.record("New-epoch envelope should be readable")
         }
     }

@@ -14,7 +14,9 @@ import Foundation
 /// only after checking its commitments against the verified device list.
 public struct KeyHistoryEnvelope: Sendable, Hashable, Codable {
     public let accountID: UUID
-    /// The epoch whose key locks it; it holds epochs 1 to `epochNumber - 1`.
+    /// The epoch whose key locks it. It holds every earlier epoch still in
+    /// use: contiguous, ending at `epochNumber - 1`, from the oldest kept
+    /// (history re-encryption retires older ones, so not always epoch 1).
     public let epochNumber: UInt32
     /// AES-GCM combined box.
     public let sealedBox: Data
@@ -28,11 +30,14 @@ public struct KeyHistoryEnvelope: Sendable, Hashable, Codable {
         self.sealedBox = sealedBox
     }
 
-    /// Locks `earlier` (each a full epoch) under `current`.
+    /// Locks `earlier` (each a full epoch) under `current`. Throws
+    /// `invalidKeyEnvelope` unless their numbers are unique, contiguous, at
+    /// least 1 and end at `current.number - 1` (external review MC-021).
     public static func seal(_ earlier: [KeyEpoch], under current: KeyEpoch, accountID: UUID) throws -> KeyHistoryEnvelope {
+        let sorted = earlier.sorted(by: { $0.number < $1.number })
+        guard isHistory(sorted.map(\.number), below: current.number) else { throw MindCryptoError.invalidKeyEnvelope }
         var plaintext = Data()
-        for epoch in earlier.sorted(by: { $0.number < $1.number }) {
-            guard epoch.number < current.number else { throw MindCryptoError.invalidKeyEnvelope }
+        for epoch in sorted {
             plaintext.append(try RecoveryEnvelope.plaintext(epoch))
         }
         let box = try AES.GCM.seal(plaintext, using: current.key(for: .keyHistory), authenticating: associatedData(accountID: accountID, epochNumber: current.number))
@@ -40,7 +45,8 @@ public struct KeyHistoryEnvelope: Sendable, Hashable, Codable {
         return KeyHistoryEnvelope(accountID: accountID, epochNumber: current.number, sealedBox: combined)
     }
 
-    /// The earlier epochs, unlocked with `current`.
+    /// The earlier epochs, unlocked with `current`, held to the same rule as
+    /// `seal`.
     public func open(with current: KeyEpoch) throws -> [KeyEpoch] {
         guard current.number == epochNumber else { throw MindCryptoError.invalidKeyEnvelope }
         let plaintext: Data
@@ -51,11 +57,20 @@ public struct KeyHistoryEnvelope: Sendable, Hashable, Codable {
         }
         guard plaintext.count % Self.recordSize == 0 else { throw MindCryptoError.invalidKeyEnvelope }
         let bytes = [UInt8](plaintext)
-        return try stride(from: 0, to: bytes.count, by: Self.recordSize).map { start in
+        let epochs = stride(from: 0, to: bytes.count, by: Self.recordSize).map { start in
             let number = bytes[start..<start + 4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-            guard number < epochNumber else { throw MindCryptoError.invalidKeyEnvelope }
             return KeyEpoch(number: number, rootKey: SymmetricKey(data: bytes[start + 4..<start + 36]), sessionKey: SymmetricKey(data: bytes[start + 36..<start + 68]))
         }
+        guard Self.isHistory(epochs.map(\.number), below: epochNumber) else { throw MindCryptoError.invalidKeyEnvelope }
+        return epochs
+    }
+
+    /// Whether `numbers`, in order, run one by one from at least 1 up to
+    /// `current - 1`. None at all is allowed only below epoch 2.
+    static func isHistory(_ numbers: [UInt32], below current: UInt32) -> Bool {
+        guard let first = numbers.first else { return current <= 1 }
+        return first >= 1 && numbers.last.map { $0 + 1 == current } == true
+            && zip(numbers, numbers.dropFirst()).allSatisfy { $0 + 1 == $1 }
     }
 
     static func associatedData(accountID: UUID, epochNumber: UInt32) -> Data {

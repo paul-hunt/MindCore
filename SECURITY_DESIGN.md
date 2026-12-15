@@ -170,6 +170,8 @@ Opening checks that the recipient is this device and that the epoch number insid
 - AES-256-GCM under `key(for: .keyHistory)` of the newer epoch, random 96-bit nonce;
 - associated data: `lp("milliMind key history v1") ‖ accountID ‖ BE32(epoch number)`.
 
+It holds every earlier epoch still in use, each once: the numbers run one by one, from at least 1, and end at the envelope's own epoch minus 1. They needn't start at 1, as history re-encryption retires the oldest (section 7.6). `seal` and `open` both refuse anything else (`invalidKeyEnvelope`).
+
 Each epoch recovered from a key history must be checked against both its commitments in the verified device list before use; the envelope itself does not do this.
 
 ### 2.5 Session space key
@@ -508,6 +510,8 @@ The device holding the secret makes it when sync is turned on. `isValid(recovery
 - associated data: `lp("milliMind recovery envelope v1") ‖ accountID ‖ BE32(epoch number)`;
 - carries the certificate it was sealed to.
 
+Outside MindCore it is sealed only with `RecoveryEnvelope.seal(_:to:verifiedBy:)` (`MindSync/Extensions/RecoveryEnvelope+VerifiedList.swift`), which checks the certificate against the verified list's recovery key and account (`invalidRecoveryCertificate`), and that the epoch is a full one, the list's current epoch, matching both its commitments (`notCurrentEpoch`). MindCrypto's unchecked `seal(_:to:)` is package-only.
+
 The envelope says nothing about who made it. A recovering device trusts the keys only after checking both commitments against the verified device list, whose recovery key it has checked against its words (section 4.4).
 
 ### 6.4 What the words open
@@ -537,7 +541,15 @@ What stays open to the old words: epochs from before the change (through an old 
 
 ### 7.1 Writing
 
-`MindSync/Models/EnvelopeAuthor.swift`, `SyncEnvelope.swift`:
+`MindSync/Models/EnvelopeAuthor.swift`, `SyncEnvelope.swift`. `EnvelopeAuthor.seal(_:list:identity:epoch:after:domain:)` takes this device's verified device list, and writes nothing a reader would refuse or the list doesn't allow:
+
+- this device is in the list with these keys (`MindSyncError.notListed`);
+- no rotation is owed: none after a removal (`needsEpochRotation`), and none after new recovery words while the current epoch predates them (`epochPredatesRecoveryKey`, section 6.5) (`rotationRequired`);
+- the epoch is the list's current one and matches its commitments (`notCurrentEpoch`);
+- the record names the list's head (`notListHead`), so never a head from before the author was added;
+- the position to write after is this device's own (`invalidCheckpoint`).
+
+The account is the list's. A device whose list is behind refreshes it first; one that owes a rotation finishes it first. Then:
 
 1. Build the header: `deviceSeq` is the previous position plus 1 (1 for the first); `prevEnvelopeHash` is the previous envelope's hash (32 zero bytes for the first).
 2. Seal the encoded `SyncRecord` under one of the epoch's record keys (section 3), chosen as below.
@@ -552,7 +564,7 @@ Because the signature covers the ciphertext and the header, holding the shared c
 
 ### 7.2 Reading
 
-`MindSync/Models/EnvelopeReader.swift` checks, in this order, and decrypts nothing until the first four pass:
+`MindSync/Models/EnvelopeReader.swift` takes the account from the verified list, never separately, and checks, in this order, decrypting nothing until the first four pass:
 
 0. **Position.** `deviceSeq` is at least 1: chains start at 1, so an envelope at 0 is refused (`invalidPosition`) before anything else. Otherwise position 0 would sit under every revocation cutoff and, from a reader with no position for the author, could repeat without end.
 1. **Author.** The author is trusted in this device's verified list, or was revoked and this envelope's `deviceSeq` is at or before the revocation cutoff. Otherwise `unknownAuthor` or `afterRevocation`. For a revoked author, after the chain check: an envelope at the cutoff must be the one the revocation names, by hash (`notTheCutoffEnvelope`), and one below it is returned as `.held`, not `.record`. The caller keeps held records unapplied until that author's chain reaches the cutoff envelope, and drops them if it doesn't (the app stops as missing changes, keeping its cursor before them).
@@ -561,8 +573,9 @@ Because the signature covers the ciphertext and the header, holding the shared c
 4. **Epoch.** The epoch is in the list, and this device's keys for it match the list's commitment. Otherwise `unknownEpoch`.
 5. **Decrypt** and decode the `SyncRecord`, trying the record keys in a fixed order, `journalRecords`, `derivedRecords`, `checkpoints`, each with its own associated data (section 3.2). The domain is not in the header, so the server can't choose it: only the right key passes AES-GCM authentication, and a wrong one fails before any plaintext is released. If none opens it, `unreadable`.
 6. **Domain.** A record opened under `derivedRecords` or `checkpoints` whose type the reader's `RecordDomains` assigns to another domain is refused (`wrongKeyDomain`): a journal entry, a capabilities record or a large-object pointer can't arrive under the derived-records key, nor a derived record under the checkpoints key. A type the reader doesn't know (from a newer app) is accepted there, to be skipped like any unknown type. Under `journalRecords` every type is accepted, since every record travelled there before.
-7. **Stale epoch.** If the author had already seen a `rotateEpoch` to a newer epoch (judged from the device-list head inside the record), a record under the older epoch is refused (`staleEpoch`). After a removal, nothing new uses old keys.
-8. **Head.** The record's device-list head must be in this device's list. A head beyond this device's list means its list is behind (`needsNewerDeviceList`); a head at a known position with a different hash is refused.
+7. **Author's addition.** The record's device-list head is at or after the entry that added its author, kept for revoked devices too (`RevokedDevice.addedAtSeq`). An author never saw a list without itself in it, so an older head is refused (`beforeAuthorAdded`): it would let a device write under an epoch from before it joined.
+8. **Stale epoch.** If the author had already seen a `rotateEpoch` to a newer epoch (judged from the device-list head inside the record), a record under the older epoch is refused (`staleEpoch`). After a removal, nothing new uses old keys.
+9. **Head.** The record's device-list head must be in this device's list. A head beyond this device's list means its list is behind (`needsNewerDeviceList`); a head at a known position with a different hash is refused.
 
 Rejections (`MindSync/Enums/EnvelopeRejection.swift`) are security problems to surface, never to skip quietly, except `afterRevocation` (section 4.6). A record that passes every check but whose payload this app version can't decode (a known type with a value a newer app added, such as a new enum case) is not a rejection: the app skips it, like an unknown type, and history re-encryption won't compact its envelope away, so a later version can still read it.
 
@@ -610,9 +623,9 @@ On push the server checks that the caller is a listed device, that no rotation i
     ‖ for each anchor, ordered by author ID: authorDeviceID ‖ BE64(deviceSeq) ‖ lp(envelope hash)
   ```
 
-- The signature is hybrid. `isValid(in:)` requires: the same account; a device-list head this device's list contains; `2 ≤ retireBelowEpoch ≤` the current epoch, with that epoch already started at or before the record's head; unique anchors; and a signer who is **trusted now**. Both signature halves must verify.
+- The signature is hybrid. `isValid(in:)` requires: the same account; a device-list head this device's list contains; `2 ≤ retireBelowEpoch ≤` the current epoch, with that epoch already started at or before the record's head; unique anchors, each at position 1 or later and belonging to a device the list trusts now or revoked, and for a revoked device at or before its cutoff (with the cutoff's hash when at it), as a reader starting from a later anchor would refuse the rest of that chain; and a signer who is **trusted now**. Both signature halves must verify.
 - **Why trusted now.** The signer chooses the head it names. Accepting a signer "revoked only after the record's head" would let a removed device sign a new compaction at any later time by naming an old head, and a hostile server could hand it to a device reading from scratch, which would start every chain at anchors of the removed device's choosing and silently skip history. So a compaction stops checking out once its signer is removed.
-- **Signing it again.** `statement` is a hash of what a compaction says apart from its signer (account, `retireBelowEpoch`, `throughServerSeq`, anchors); `resigned(by:list:)` signs the same statement as another device. A device that verified a compaction while its signer was trusted keeps its statement; when that signer is later removed, the device signs the same compaction again so that devices added later still accept it. It never signs one again that it didn't verify while its signer was trusted. A server that hid the removal from that device while showing it the removed device's later compaction could get that compaction signed again; that needs the list withheld, which section 4.4 covers.
+- **Signing it again.** `statement` is a hash of what a compaction says apart from its signer (account, `retireBelowEpoch`, `throughServerSeq`, anchors); `resigned(by:list:vouchedStatement:)` signs the same statement as another device: it refuses (`notVouched`) unless the compaction's statement is the one the caller kept, and unless the result is valid in the caller's list. A device that verified a compaction while its signer was trusted keeps its statement; when that signer is later removed, the device signs the same compaction again so that devices added later still accept it. It never signs one again that it didn't verify while its signer was trusted. A server that hid the removal from that device while showing it the removed device's later compaction could get that compaction signed again; that needs the list withheld, which section 4.4 covers.
 
 **Server behaviour.** The server accepts a compaction only from the signing device, checks both halves of the hybrid signature against the signer's keys in the stored device list, verified again, checks the head, refuses a record older than the last one, and deletes the covered envelopes only if they form a prefix of each author's chain and the anchors match the last deleted positions. When no envelope under a retired epoch remains, it also deletes those epochs' key envelopes, key history and older recovery envelopes, and refuses later pushes under them. Pull responses then carry `compactedThrough` and `keysRetiredBelow`.
 

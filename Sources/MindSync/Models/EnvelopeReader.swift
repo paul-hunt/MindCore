@@ -10,7 +10,9 @@ import MindCrypto
 /// hash chain; the epoch is in the list and this device's key for it matches
 /// the list's commitment. Only then is anything decrypted, trying each record
 /// key in turn (`RecordDomains`); then the record must belong under the key
-/// that opened it, and not be under an epoch its author knew was superseded.
+/// that opened it, name a device-list head no older than its author's
+/// addition, and not be under an epoch its author knew was superseded. The
+/// account is always the list's.
 ///
 /// A revoked author's envelopes are read only up to the revocation's
 /// cutoff, which names both a position and that envelope's hash
@@ -18,31 +20,35 @@ import MindCrypto
 /// named envelope is a `.record`, and past it they're rejected.
 public enum EnvelopeReader {
     /// - Parameters:
-    ///   - list: this device's verified device list.
+    ///   - list: this device's verified device list, whose account the
+    ///     envelope must belong to (external review MC-024).
     ///   - checkpoint: the author's last verified position, if any.
     ///   - domains: which record types belong under which key, to refuse a
     ///     record opened under a key that isn't its own.
     ///   - epoch: this device's keys for an epoch number, if it has them.
     public static func read(
         _ envelope: SyncEnvelope,
-        accountID: UUID,
         list: VerifiedDeviceList,
         checkpoint: SyncCheckpoint?,
         domains: RecordDomains = RecordDomains(),
         epoch: (UInt32) -> KeyEpoch?
     ) -> EnvelopeReading {
         let header = envelope.header
+        let accountID = list.accountID
         // Chains start at 1; position 0 would sit under every cutoff.
         guard header.deviceSeq >= 1 else { return .rejected(.invalidPosition) }
         let signingKey: Data
         let cutoff: SyncCheckpoint?
-        if let keys = list.authorizedKeys(for: header.authorDeviceID) {
-            signingKey = keys.signingKey
+        let addedAtSeq: UInt64
+        if let device = list.devices[header.authorDeviceID] {
+            signingKey = device.keys.signingKey
             cutoff = nil
+            addedAtSeq = device.addedAtSeq
         } else if let revoked = list.revoked[header.authorDeviceID] {
             guard header.deviceSeq <= revoked.lastAcceptedDeviceSeq else { return .rejected(.afterRevocation) }
             signingKey = revoked.keys.signingKey
             cutoff = revoked.cutoff
+            addedAtSeq = revoked.addedAtSeq
         } else {
             return .rejected(.unknownAuthor)
         }
@@ -75,6 +81,10 @@ public enum EnvelopeReader {
               let record = try? SyncRecord.decode(plaintext)
         else { return .rejected(.unreadable) }
         guard domains.accepts(record.recordType, openedUnder: domain) else { return .rejected(.wrongKeyDomain) }
+        // Its author can't have seen a list without itself in it: an older
+        // head would let it write under an epoch from before it joined
+        // (external review MC-018).
+        guard record.deviceListHead.seq >= addedAtSeq else { return .rejected(.beforeAuthorAdded) }
         if list.isStale(header.keyEpoch, seenHead: record.deviceListHead) {
             return .rejected(.staleEpoch)
         }

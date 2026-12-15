@@ -159,4 +159,32 @@ struct RecoveryBindingTests {
         let renewed = try DeviceListAuthor.rotateEpoch(to: .generate(number: 2), in: rotated.list, signer: .device(first))
         #expect(!renewed.list.epochPredatesRecoveryKey)
     }
+
+    /// External review MC-020: a device locks only the list's current epoch,
+    /// and only to words the list's recovery key certified for its account.
+    @Test func theRecoveryEnvelopeIsCheckedAgainstTheList() throws {
+        let phone = try DeviceIdentity.generate(deviceID: UUID(), preferSecureEnclave: false)
+        let one = KeyEpoch.generate(number: 1)
+        let list = try DeviceListAuthor.genesis(accountID: accountID, identity: phone, recoverySigningKey: secret.hybridSigningKey, epoch: one).list
+        let certificate = try RecoveryKeyCertificate.make(for: secret, accountID: accountID)
+
+        let sealed = try RecoveryEnvelope.seal(one, to: certificate, verifiedBy: list)
+        #expect(try sealed.open(with: secret).commitment == one.commitment)
+
+        // Other words, or these words for another account.
+        let otherWords = try RecoveryKeyCertificate.make(for: .generate(), accountID: accountID)
+        #expect(throws: MindSyncError.invalidRecoveryCertificate) { try RecoveryEnvelope.seal(one, to: otherWords, verifiedBy: list) }
+        let otherAccount = try RecoveryKeyCertificate.make(for: secret, accountID: UUID())
+        #expect(throws: MindSyncError.invalidRecoveryCertificate) { try RecoveryEnvelope.seal(one, to: otherAccount, verifiedBy: list) }
+        // Keys the list didn't commit to, or only a background load of them.
+        #expect(throws: MindSyncError.notCurrentEpoch) { try RecoveryEnvelope.seal(.generate(number: 1), to: certificate, verifiedBy: list) }
+        let background = KeyEpoch(number: 1, rootKey: SymmetricKey(data: one.rootKeyMaterial))
+        #expect(throws: MindSyncError.notCurrentEpoch) { try RecoveryEnvelope.seal(background, to: certificate, verifiedBy: list) }
+
+        // After a rotation, only the new epoch.
+        let two = KeyEpoch.generate(number: 2)
+        let rotated = try DeviceListAuthor.rotateEpoch(to: two, in: list, signer: .device(phone)).list
+        #expect(throws: MindSyncError.notCurrentEpoch) { try RecoveryEnvelope.seal(one, to: certificate, verifiedBy: rotated) }
+        _ = try RecoveryEnvelope.seal(two, to: certificate, verifiedBy: rotated)
+    }
 }

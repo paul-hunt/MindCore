@@ -145,7 +145,7 @@ public struct VerifiedDeviceList: Sendable {
                   !entry.hasRecoveryKey, entry.epochNumber == nil, entry.epochCommitment == nil
             else { throw .invalidEntry(seq: seq) }
             next.devices[subject] = nil
-            next.revoked[subject] = RevokedDevice(keys: device.keys, revokedAtSeq: seq, lastAcceptedDeviceSeq: lastSeq, lastAcceptedEnvelopeHash: lastHash)
+            next.revoked[subject] = RevokedDevice(keys: device.keys, addedAtSeq: device.addedAtSeq, revokedAtSeq: seq, lastAcceptedDeviceSeq: lastSeq, lastAcceptedEnvelopeHash: lastHash)
             next.needsEpochRotation = true
 
         case .rotateEpoch:

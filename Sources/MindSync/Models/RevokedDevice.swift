@@ -9,6 +9,8 @@ import MindCrypto
 /// `lastAcceptedEnvelopeHash` (SECURITY_DESIGN.md §4.6, §7.4).
 public struct RevokedDevice: Sendable, Hashable {
     public let keys: DevicePublicKeys
+    /// The entry that added it, kept from its `AuthorizedDevice`.
+    public let addedAtSeq: UInt64
     public let revokedAtSeq: UInt64
     public let lastAcceptedDeviceSeq: UInt64
     /// The hash of its envelope at `lastAcceptedDeviceSeq` (zero bytes for 0).

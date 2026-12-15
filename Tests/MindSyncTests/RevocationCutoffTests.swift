@@ -38,7 +38,7 @@ struct RevocationCutoffTests {
     }
 
     func read(_ envelope: SyncEnvelope, after checkpoint: SyncCheckpoint?, in list: VerifiedDeviceList) -> EnvelopeReading {
-        EnvelopeReader.read(envelope, accountID: accountID, list: list, checkpoint: checkpoint) { $0 == 1 ? epoch : nil }
+        EnvelopeReader.read(envelope, list: list, checkpoint: checkpoint) { $0 == 1 ? epoch : nil }
     }
 
     func revoked(through position: SyncCheckpoint) throws -> VerifiedDeviceList {

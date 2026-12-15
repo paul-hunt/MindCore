@@ -32,7 +32,7 @@ struct LargeObjectRecordTests {
         // The pointer is small and goes in an ordinary envelope.
         let sealed = try EnvelopeAuthor.seal(wrapped.pointer, accountID: accountID, identity: phone, epoch: epoch, after: nil)
         #expect(sealed.envelope.ciphertext.count <= 2 * 1024 + 28)
-        guard case .record(let pointer, _) = EnvelopeReader.read(sealed.envelope, accountID: accountID, list: list, checkpoint: nil, epoch: { _ in epoch }) else {
+        guard case .record(let pointer, _) = EnvelopeReader.read(sealed.envelope, list: list, checkpoint: nil, epoch: { _ in epoch }) else {
             Issue.record("The pointer didn't read")
             return
         }

@@ -211,6 +211,30 @@ struct KeyHistoryEnvelopeTests {
         // An epoch can't hide a later one inside.
         #expect(throws: MindCryptoError.invalidKeyEnvelope) { try KeyHistoryEnvelope.seal([.generate(number: 3)], under: .generate(number: 2), accountID: accountID) }
     }
+
+    /// External review MC-021: a history holds each earlier epoch still in
+    /// use once, with none missing, up to the one before its own. It may
+    /// start after epoch 1, as re-encryption retires the oldest.
+    @Test func aHistoryHasEveryEpochOnceUpToItsOwn() throws {
+        let epochs = (0...5).map { KeyEpoch.generate(number: UInt32($0)) }
+        let five = epochs[5]
+        // From the oldest kept, not necessarily 1.
+        #expect(try KeyHistoryEnvelope.seal([epochs[3], epochs[4]], under: five, accountID: accountID).open(with: five).map(\.number) == [3, 4])
+        for bad in [[epochs[1], epochs[2], epochs[4]], [epochs[3]], [epochs[3], epochs[4], epochs[4]], [epochs[0], epochs[1], epochs[2], epochs[3], epochs[4]], []] {
+            #expect(throws: MindCryptoError.invalidKeyEnvelope) { try KeyHistoryEnvelope.seal(bad, under: five, accountID: accountID) }
+        }
+
+        // One sealed by something else is refused when opened, too.
+        func forged(_ numbers: [UInt32]) throws -> KeyHistoryEnvelope {
+            let plaintext = try numbers.reduce(into: Data()) { $0.append(try RecoveryEnvelope.plaintext(.generate(number: $1))) }
+            let box = try AES.GCM.seal(plaintext, using: five.key(for: .keyHistory), authenticating: KeyHistoryEnvelope.associatedData(accountID: accountID, epochNumber: 5))
+            return KeyHistoryEnvelope(accountID: accountID, epochNumber: 5, sealedBox: try #require(box.combined))
+        }
+        #expect(try forged([3, 4]).open(with: five).count == 2)
+        for numbers: [UInt32] in [[4, 3], [1, 2, 4], [4, 4], [0, 1, 2, 3, 4], [2, 3], []] {
+            #expect(throws: MindCryptoError.invalidKeyEnvelope) { try forged(numbers).open(with: five) }
+        }
+    }
 }
 
 extension Data {

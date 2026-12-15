@@ -72,7 +72,7 @@ public struct CompactionRecord: Sendable, Hashable, Codable {
     /// scratch start every chain at anchors of its choosing (security
     /// review finding 8). A compaction whose signer is later removed stops
     /// checking out; a device that verified it while the signer was
-    /// trusted can sign the same one again (`resigned(by:list:)`).
+    /// trusted can sign the same one again (`resigned(by:list:vouchedStatement:)`).
     public func isValid(in list: VerifiedDeviceList) -> Bool {
         guard let keys = list.authorizedKeys(for: signerDeviceID) else { return false }
         return isWellFormed(in: list) && keys.hybridSigningKey.isValidSignature(signature, for: signedContent)
@@ -80,8 +80,17 @@ public struct CompactionRecord: Sendable, Hashable, Codable {
 
     /// The same compaction signed by `identity`, a device `list` trusts:
     /// for when the device that signed it has since been removed.
-    public func resigned(by identity: DeviceIdentity, list: VerifiedDeviceList) throws -> CompactionRecord {
-        try Self.make(retireBelowEpoch: retireBelowEpoch, throughServerSeq: throughServerSeq, anchors: anchors, list: list, identity: identity)
+    ///
+    /// - Parameter vouchedStatement: the `statement` this device kept when
+    ///   it verified the compaction while its signer was trusted. Nothing
+    ///   else is signed again (external review MC-029).
+    /// - Throws: `MindSyncError.notVouched` if this isn't that compaction,
+    ///   or if signed by `identity` it wouldn't be valid in `list`.
+    public func resigned(by identity: DeviceIdentity, list: VerifiedDeviceList, vouchedStatement: Data) throws -> CompactionRecord {
+        guard accountID == list.accountID, statement == vouchedStatement else { throw MindSyncError.notVouched }
+        let record = try Self.make(retireBelowEpoch: retireBelowEpoch, throughServerSeq: throughServerSeq, anchors: anchors, list: list, identity: identity)
+        guard record.isValid(in: list) else { throw MindSyncError.notVouched }
+        return record
     }
 
     /// What the compaction says, apart from who signed it: its retired
@@ -106,7 +115,18 @@ public struct CompactionRecord: Sendable, Hashable, Codable {
             && retireBelowEpoch >= 2 && retireBelowEpoch <= list.currentEpoch
             && (list.epochStartSeqs[retireBelowEpoch].map { $0 <= deviceListHead.seq } ?? false)
             && Set(anchors.map(\.authorDeviceID)).count == anchors.count
-            && anchors.allSatisfy { $0.deviceSeq >= 1 && $0.envelopeHash.count == 32 }
+            && anchors.allSatisfy { $0.deviceSeq >= 1 && $0.envelopeHash.count == 32 && Self.isMember($0, of: list) }
+    }
+
+    /// An anchor belongs to a device the list has trusted, and a removed
+    /// one's lies no later than the envelope its revocation kept (external
+    /// review MC-033): a reader starting there would refuse everything after
+    /// it, so the history it vouches for would be unreadable.
+    private static func isMember(_ anchor: SyncCheckpoint, of list: VerifiedDeviceList) -> Bool {
+        if list.devices[anchor.authorDeviceID] != nil { return true }
+        guard let revoked = list.revoked[anchor.authorDeviceID] else { return false }
+        if anchor.deviceSeq == revoked.lastAcceptedDeviceSeq { return anchor.envelopeHash == revoked.lastAcceptedEnvelopeHash }
+        return anchor.deviceSeq < revoked.lastAcceptedDeviceSeq
     }
 
     /// The bytes the signer signs. The server checks them too.
