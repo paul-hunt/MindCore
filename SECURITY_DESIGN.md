@@ -6,9 +6,14 @@ Where the sync server's behaviour matters, it is described in sections marked **
 
 **Status.** The design has **not** been independently audited. Do not rely on it for real data until it has been. See [Known limitations](#14-known-limitations-and-what-is-not-built-yet).
 
+**Companion documents.** [`SECURITY_INVARIANTS.md`](SECURITY_INVARIANTS.md) lists what must stay true, how each is enforced and which tests check it; [`SECURITY_TEST_PLAN.md`](SECURITY_TEST_PLAN.md) says how MindCore is tested; [`SECURITY_REVIEW_GUIDE.md`](SECURITY_REVIEW_GUIDE.md) is for anyone changing it. [Where each guarantee is enforced](#where-each-guarantee-is-enforced), below, separates what MindCore checks from what it leaves to its caller, the server or the person.
+
 Paths are relative to `Sources/`. Byte layouts use `‖` for concatenation, `BE` for big-endian, and `lp(x)` for a 4-byte big-endian length followed by `x` (`Data.appendLengthPrefixed`, `MindCrypto/Extensions/Data+CanonicalEncoding.swift`). A UUID in a byte layout is its 16 raw bytes (`UUID.rawBytes`).
 
 ## Contents
+
+- [Modules](#modules)
+- [Where each guarantee is enforced](#where-each-guarantee-is-enforced)
 
 1. [Threat model and goals](#1-threat-model-and-goals)
 2. [Key hierarchy](#2-key-hierarchy)
@@ -37,6 +42,37 @@ Paths are relative to `Sources/`. Byte layouts use `‖` for concatenation, `BE`
 
 The package has no third-party dependencies, and only `MindAPI` may use networking APIs. Nothing reads what a URL points to (`Data(contentsOf:)`, `String(contentsOf:)` and the like, which would fetch a remote URL) except `Data(contentsOfLocalFile:)` (`MindCrypto/Extensions/Data+LocalFile.swift`), which refuses any URL that isn't a file URL. `Scripts/check-boundary.sh` enforces all three.
 
+## Where each guarantee is enforced
+
+Each guarantee below is tagged with where it is enforced, using the tags defined in [`SECURITY_INVARIANTS.md`](SECURITY_INVARIANTS.md#how-each-invariant-is-enforced): **cryptographic**, **type system**, **library runtime** (MindCore checks it), **persistent state**, **caller** (the code using MindCore must do it; in milliMind, the app), **server**, **operational** and **user**. A guarantee is as strong as its weakest tag. Where a section says **Caller duty**, the caller's part is stated there. Sections marked **Server behaviour** describe what the server does; devices don't rely on it.
+
+| Guarantee | Sections | Enforced by | Invariants |
+|---|---|---|---|
+| The server can't read content or learn record types | 3, 7 | Cryptographic | |
+| Only a trusted device's membership key, or the recovery key, changes who is in the account | 2.1, 4.3, 5.3 | Cryptographic, library runtime; user approves a pairing | INV-020 |
+| Keys are wrapped only to devices in the verified list | 2.4, 4.3, 5.3 | Library runtime | INV-020 |
+| Epoch keys are used only once they match the list's commitments | 2.2, 2.4, 7.2 | Cryptographic, library runtime; caller for key history | INV-003, INV-009 |
+| Records can't be forged, replayed, reordered or dropped from the middle of a chain without detection | 7.2–7.4 | Cryptographic, library runtime | INV-020, INV-021 |
+| Records withheld from the end of a chain are caught once another device's checkpoint covers them | 8 | Cryptographic, library runtime; limits in 14 | |
+| Nothing new is written under old keys after a removal or new recovery words | 4.6, 6.5, 7.1, 7.2 | Library runtime; caller finishes the rotation | INV-007 |
+| A recovery envelope is sealed only to the verified recovery key | 6.3 | Library runtime, type system | INV-008 |
+| Compaction never makes history unreadable | 7.6 | Library runtime; caller; server deletes | INV-014, INV-015 |
+| Stored keys are never lost, replaced or weakened by a failure | 2.1, 2.7 | Persistent state | INV-003, INV-004, INV-005, INV-025, INV-029, INV-034 |
+| Strict-tier keys need the person present | 2.7 | Persistent state (the system keychain); checked on devices | INV-034 |
+| An interrupted setup or rotation resumes with the same keys | 2.7, 4.6 | Persistent state; caller resumes | INV-006, INV-019, INV-026, INV-027 |
+| A pairing code is accepted once, for at most five minutes | 5.1, 5.2 | Type system, library runtime | INV-011 |
+| The device paired with, or sent the journal, is the one in the person's hand | 5.4, 10.2 | Caller, user | INV-012 |
+| No nonce is used twice with one key | 3.2, 5.2, 10.2 | Cryptographic, type system, library runtime | INV-013 |
+| A version 5 backup's maker vouches for its contents | 10.1 | Cryptographic | INV-010 |
+| A capture can't be read back on a locked device | 10.3 | Cryptographic | |
+| A capture is never lost during import | 10.3 | Persistent state; caller | INV-016 |
+| Captures come only from the app | 10.3 | Caller | |
+| A call never carries on under a later sign-in | 12.3 | Library runtime | INV-001 |
+| The client talks only to the one service, pinned | 12.1, 12.2, 12.6 | Library runtime, operational | INV-035 |
+| Malformed input from outside is an error, not a crash | Throughout; exceptions in 14 | Library runtime | INV-018, INV-031 |
+| The recovery words always derive the same keys; shipped formats never change meaning | 6.2, 15 | Operational, with pinned vectors | INV-032, INV-036 |
+| Hybrid signatures need both halves | 9.2 | Cryptographic | INV-033 |
+
 ## 1. Threat model and goals
 
 ### What it protects against
@@ -47,6 +83,8 @@ The sync server is treated as untrusted for confidentiality, key distribution, d
 - add a device to an account, or cause key material to be wrapped to a key it controls (sections 4 and 5);
 - silently drop, reorder, replay or roll back records, or fork the device list, without detection (sections 4, 7 and 8);
 - open anything it stores today with a future quantum computer (section 9).
+
+Each is enforced cryptographically and by MindCore's own checks on the device, not by the server; the table above says which parts depend on the caller or the person.
 
 On the device, keys live in the keychain as `ThisDeviceOnly` items, never synchronised through iCloud Keychain and never included in device backups. A strict tier of keys needs the person present to be read (section 2.7). The strict tier, and an app's Strict Mode and own passcode built on it, protect this device's local copy of the content and its keys. They do not protect the epoch keys that reach the device in key envelopes, which open with a background-tier device key (section 2.7, "What the tiers protect").
 
@@ -149,7 +187,7 @@ The labels are in `MindCrypto/Enums/KeyDomain.swift`. Each is fixed once shipped
 | `backups` | `milliMind.v1.backups` | root | `JournalBackup` epoch recipient |
 | `largeObjects` | `milliMind.v1.large-objects` | root | `LargeObjectSealer`: records too large for an envelope (section 7.7) |
 
-An epoch loaded for background work holds only the root key (`KeyEpoch.init(number:rootKey:)`); asking it for `sessionRecords` or `sessionKeyCommitment` is a programming error and stops the process (`KeyEpoch.sessionKeyCommitment` returns `nil` instead of asking).
+An epoch loaded for background work holds only the root key (`KeyEpoch.init(number:rootKey:)`); asking it for `sessionRecords` or `sessionKeyCommitment` throws `sessionKeyUnavailable`, and `KeyEpoch.sessionKeyCommitment` returns `nil`.
 
 **Record keys.** Three domains seal sync records: `journalRecords`, `derivedRecords` and `checkpoints` (`RecordDomains.sealingDomains`, `MindSync/Models/RecordDomains.swift`). Every device holds all three, as they come from the same root key, so the separation doesn't keep anything from a device; it means no key opens another domain's records, and a record type's domain is checked when it is read (section 7.2). Records were sealed only under `journalRecords` before this was built; a device moves to the other two only once every device in its list opens them (section 7.1), and readers accept every type under `journalRecords` for good.
 
@@ -1104,10 +1142,13 @@ swift test
 Scripts/test-keychain.sh
 Scripts/check-boundary.sh
 Scripts/check-pins.sh     # before a release: the certificate pins' expiry
+Scripts/check-security-docs.sh   # every test the security documents name exists
 ```
 
-The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half, and a genesis entry a server made from public values, which the recovery proof refuses), epoch commitments to both keys, chain checks, record keys (each domain's round trip, no key opening another's records, records under the wrong key refused, the transition), checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSecurityTests` also covers §2.7's keychain rules against a real keychain: adding never overwrites, background items' accessibility and that nothing syncs, strict items' access control, checking for an item without a prompt, listing items, the device identity item (§2.1), the Session space key with and without the app passcode (§2.5), which epoch key items are kept and that deleting leaves none behind, and the held recovery secret's strict tier. Those suites need the data protection keychain, which an unsigned `swift test` bundle can't use, so they skip themselves there; `Scripts/test-keychain.sh` runs them hosted by `TestHost/KeychainTestHost` on an iOS Simulator (signed locally, no developer team), where a missing keychain fails the run instead. The Simulator doesn't enforce access control, so refusing a strict item without authentication is checked only on a device with a passcode. `Tests/MindSyncTests/SignedEncodingVectorTests.swift` pins the bytes of every signed encoding (device-list entries and recovery proofs, envelopes, checkpoints, compaction records and statements, the recovery certificate, and backup maker signatures), so a change to any of them fails a test. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.
+The tests under `Tests/` cover round trips, tampering and wrong keys for each format, device-list verification (including a list with one bad signature half, and a genesis entry a server made from public values, which the recovery proof refuses), epoch commitments to both keys, chain checks, record keys (each domain's round trip, no key opening another's records, records under the wrong key refused, the transition), checkpoints, compaction, pairing, backups of every version, the transfer channel and the network client. `Tests/MindSecurityTests` also covers §2.7's keychain rules against a real keychain: adding never overwrites, background items' accessibility and that nothing syncs, strict items' access control, checking for an item without a prompt, listing items, the device identity item (§2.1), the Session space key with and without the app passcode (§2.5), which epoch key items are kept and that deleting leaves none behind, and the held recovery secret's strict tier. Those suites need the data protection keychain, which an unsigned `swift test` bundle can't use, so they skip themselves there; `Scripts/test-keychain.sh` runs them hosted by `TestHost/KeychainTestHost` on an iOS Simulator (signed locally, no developer team), where a missing keychain fails the run instead. The Simulator doesn't enforce access control, so refusing a strict item without authentication is checked only on a device with a passcode. `KeyEpochTests.everyDerivedKeyIsAsShipped` pins every key domain's derived key and both epoch commitments, computed independently. `HybridSignatureTests` covers hybrid signatures and X-Wing with wrong lengths, slices, mixed keys and malformed keys. `Tests/MindSyncTests/SignedEncodingVectorTests.swift` pins the bytes of every signed encoding (device-list entries and recovery proofs, envelopes, checkpoints, compaction records and statements, the recovery certificate, and backup maker signatures), so a change to any of them fails a test. `Tests/MindSyncTests/InteropVectorTests.swift` writes reference data so the server's port of the device-list, envelope and compaction encodings can be checked against what MindCore produces.
 
 Keychain failures are tested without waiting for them to happen. `KeychainStore` makes its keychain calls through a backend: release builds always use the system keychain, while debug builds also have an in-memory keychain (`MemoryKeychainBackend`, which runs under `swift test` without a signed app) and a wrapper that fails the calls a test names and records every call (`FaultInjectingKeychainBackend`). With them, tests stop a write part-way, or make a read report an error, and check that no key is lost, replaced or stored with less protection (`KeychainFailureTests`). Both are compiled out of release builds. The in-memory keychain only imitates the access rules; what the real keychain enforces is checked by `Scripts/test-keychain.sh` and on devices.
+
+[`SECURITY_TEST_PLAN.md`](SECURITY_TEST_PLAN.md) describes the tests in full, including interruption points and what only a device can check.
 
 To report a vulnerability, see `SECURITY.md`.

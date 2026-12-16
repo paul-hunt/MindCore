@@ -20,7 +20,9 @@ These modules hold everything that decides whether your journal stays private: e
 - Withheld, replayed, reordered, or forged records are detectable.
 - Built for a post-quantum world: every key locked to a public key (key envelopes, the recovery envelope, backups) uses hybrid X-Wing (ML-KEM-768 + X25519) HPKE, and the device list, recovery certificate, compaction records and backups carry hybrid ECDSA P-256 + ML-DSA-65 signatures that devices verify in full.
 
-See [SECURITY_DESIGN.md](SECURITY_DESIGN.md) for the full design, what the server can and cannot see, and its stated limitations.
+See [SECURITY_DESIGN.md](SECURITY_DESIGN.md) for the full design, what the server can and cannot see, where each guarantee is enforced, and its stated limitations. [SECURITY_INVARIANTS.md](SECURITY_INVARIANTS.md) lists what must stay true and the tests that check it, and [SECURITY_TEST_PLAN.md](SECURITY_TEST_PLAN.md) how it is tested.
+
+Before changing anything security-related, read [SECURITY_REVIEW_GUIDE.md](SECURITY_REVIEW_GUIDE.md). Coding agents included.
 
 ## Boundary rules
 
@@ -42,6 +44,7 @@ swift test
 Scripts/test-keychain.sh
 Scripts/check-boundary.sh
 Scripts/check-pins.sh     # before a release: the certificate pins' expiry
+Scripts/check-security-docs.sh   # every test the security documents name exists
 ```
 
 `swift test` skips MindSecurity's keychain suites: the data protection keychain only works for a signed app, and a package's test bundle isn't one. `Scripts/test-keychain.sh` runs the same tests (`Tests/MindSecurityTests`) hosted by `TestHost/KeychainTestHost`, an empty iOS app signed locally, on a Simulator it creates for the run and deletes afterwards. No Apple developer account or team is needed. The Simulator doesn't enforce keychain access control, so the one test that checks a strict-tier item refuses to open without authentication is skipped there; it runs only on a device with a passcode.
