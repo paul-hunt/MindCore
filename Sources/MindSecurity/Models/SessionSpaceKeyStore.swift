@@ -66,7 +66,7 @@ public struct SessionSpaceKeyStore: Sendable {
         try requireNoKey()
         let key = SessionSpaceKey.generate()
         let copy = KeyAccount.sessionSpaceKey.passcodeCopy
-        try keychain.add(key.material, account: copy, protection: .appPassword(allowsBiometry: false), context: passcodeContext)
+        try keychain.add(key.material, account: copy, protection: .appPassword, context: passcodeContext)
         if biometrics {
             do {
                 try keychain.add(key.material, account: .sessionSpaceKey, protection: .biometryOnly)

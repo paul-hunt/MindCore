@@ -19,7 +19,9 @@ import MindCrypto
 ///
 /// Both ends also derive `confirmationCode` from that context, for the two
 /// screens to show side by side (§5.4). Non-copyable: the counters are the
-/// nonces, so a copy that sealed again would reuse one.
+/// nonces, so a copy that sealed again would reuse one. A failure to seal
+/// closes the channel for good (`channelClosed`): it never carries on with a
+/// counter that may already have been used.
 public struct PairingChannel: ~Copyable, Sendable {
     static let ciphersuite = HPKE.Ciphersuite.P256_SHA256_AES_GCM_256
     static let info = Data("milliMind pairing v1".utf8)
@@ -32,8 +34,9 @@ public struct PairingChannel: ~Copyable, Sendable {
     public let confirmationCode: String
     private let sendKey: SymmetricKey
     private let receiveKey: SymmetricKey
-    private var sent: UInt64 = 0
+    var sent: UInt64 = 0
     private var received: UInt64 = 0
+    private var isClosed = false
 
     /// Scanner side: checks the code, then seals the first message to the
     /// device that showed it. Send the returned bytes through the relay.
@@ -95,6 +98,11 @@ public struct PairingChannel: ~Copyable, Sendable {
 
     /// Seals the next message: counter (8 bytes) · ciphertext · tag.
     public mutating func seal(_ message: Data) throws(PairingError) -> Data {
+        guard !isClosed else { throw .channelClosed }
+        guard sent < .max else {
+            isClosed = true
+            throw .channelClosed
+        }
         sent += 1
         do {
             let box = try AES.GCM.seal(message, using: sendKey, nonce: Self.nonce(sent), authenticating: associatedData(sent))
@@ -102,12 +110,14 @@ public struct PairingChannel: ~Copyable, Sendable {
             data.appendBigEndian(sent)
             return data + box.ciphertext + box.tag
         } catch {
-            throw .invalidMessage
+            isClosed = true
+            throw .channelClosed
         }
     }
 
     /// Opens the next message from the other device.
     public mutating func open(_ sealed: Data) throws(PairingError) -> Data {
+        guard !isClosed else { throw .channelClosed }
         let bytes = [UInt8](sealed)
         guard bytes.count >= 8 + 16 else { throw .invalidMessage }
         let counter = bytes[0..<8].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }

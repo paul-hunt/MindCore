@@ -4,9 +4,16 @@
 import Foundation
 
 /// Compares other devices' signed checkpoints (`CheckpointRecord`) with this
-/// device's own verified positions (SECURITY_DESIGN.md §8.2). Every finding is proof
-/// of a misbehaving server, not a guess: a checkpoint only reaches this
-/// device after everything it describes was already in the log.
+/// device's own verified positions (SECURITY_DESIGN.md §8.2).
+///
+/// A finding is evidence, not a guess, but of a disagreement rather than of
+/// who caused it. A checkpoint only reaches this device after everything it
+/// describes was already in the log, so a withheld chain means the server
+/// didn't deliver what another device verified. A contradiction means two
+/// signed claims about one position disagree: the server showed devices
+/// different histories, or a device signed something false (a bug, or a
+/// device someone else controls). Either way sync should stop and say so,
+/// without blaming one party as fact.
 public enum CheckpointAudit {
     /// Whether a trusted device verified a different envelope at a position
     /// this device verified too: a fork.
@@ -22,7 +29,9 @@ public enum CheckpointAudit {
     /// the server is holding the rest of those chains back from this device.
     ///
     /// Call it only after a pull that reached the end of the log without a
-    /// problem. A revoked author's chain counts only up to its cutoff.
+    /// problem. A revoked author's chain counts only up to its cutoff; an
+    /// author the verified list has never held is ignored, as this device
+    /// accepts nothing from it.
     ///
     /// - Parameters:
     ///   - claims: positions from verified checkpoints, any number per author.
@@ -34,7 +43,11 @@ public enum CheckpointAudit {
         var furthest: [UUID: UInt64] = [:]
         for claim in claims where claim.authorDeviceID != selfID {
             var seq = claim.deviceSeq
-            if let revoked = list.revoked[claim.authorDeviceID] { seq = min(seq, revoked.lastAcceptedDeviceSeq) }
+            if let revoked = list.revoked[claim.authorDeviceID] {
+                seq = min(seq, revoked.lastAcceptedDeviceSeq)
+            } else if list.devices[claim.authorDeviceID] == nil {
+                continue
+            }
             furthest[claim.authorDeviceID] = max(furthest[claim.authorDeviceID] ?? 0, seq)
         }
         return furthest

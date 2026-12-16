@@ -76,7 +76,7 @@ public struct EpochKeyStore: Sendable {
     /// (made under an earlier passcode, so useless) is replaced.
     public func savePasscodeCopy(_ epoch: KeyEpoch, context: LAContext) throws {
         let account = KeyAccount.epochRootKey(epoch.number).passcodeCopy
-        let add = { try keychain.add(epoch.rootKeyMaterial, account: account, protection: .appPassword(allowsBiometry: false), context: context) }
+        let add = { try keychain.add(epoch.rootKeyMaterial, account: account, protection: .appPassword, context: context) }
         do {
             try add()
         } catch KeychainError.duplicateItem {
@@ -102,22 +102,40 @@ public struct EpochKeyStore: Sendable {
 
     /// Removes every epoch key on this device, whatever its number: those
     /// the keychain lists, and by name every epoch up to `newest` (macOS
-    /// doesn't list access-controlled items without asking).
+    /// doesn't list access-controlled items without asking), at most
+    /// `maximumEpochsByName` of them.
     public func deleteAll(through newest: UInt32) throws {
-        var numbers = try storedEpochNumbers()
-        if newest > 0 { numbers.formUnion(1...newest) }
-        for number in numbers.sorted() {
+        let listed = try storedEpochNumbers()
+        for number in listed.sorted() {
+            try delete(number)
+        }
+        guard newest > 0 else { return }
+        for number in Self.byName(through: newest) where !listed.contains(number) {
             try delete(number)
         }
     }
 
+    /// The most epochs removed by name when the keychain can't list them.
+    /// Accounts reach a handful of epochs (one per device removal or new
+    /// recovery secret), so this is far beyond any real one; it keeps a
+    /// corrupt `newest` from making sign-out try four billion deletes.
+    static let maximumEpochsByName: UInt32 = 4096
+
+    /// Callers check `newest > 0` first.
+    private static func byName(through newest: UInt32) -> ClosedRange<UInt32> {
+        1...min(newest, maximumEpochsByName)
+    }
+
     /// Removes the `epoch-session.<n>.v1` copies older builds kept
     /// (SECURITY_DESIGN.md §2.7): every one listed, and by name every epoch
-    /// up to `newest`. The root keys stay.
+    /// up to `newest` (at most `maximumEpochsByName`). The root keys stay.
     public func deleteLegacySessionCopies(through newest: UInt32) throws {
-        var numbers = Set(try keychain.accounts().compactMap { Self.epochNumber(in: $0, prefix: Self.sessionPrefix) })
-        if newest > 0 { numbers.formUnion(1...newest) }
-        for number in numbers.sorted() {
+        let listed = Set(try keychain.accounts().compactMap { Self.epochNumber(in: $0, prefix: Self.sessionPrefix) })
+        for number in listed.sorted() {
+            try keychain.delete(account: .epochSessionKey(number))
+        }
+        guard newest > 0 else { return }
+        for number in Self.byName(through: newest) where !listed.contains(number) {
             try keychain.delete(account: .epochSessionKey(number))
         }
     }

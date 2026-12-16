@@ -46,7 +46,7 @@ public enum LargeObjectSealer {
             seed: seed,
             digest: Data(SHA256.hash(data: plaintext))
         )
-        let key = objectKey(pointer, accountID: accountID, epoch: epoch)
+        let key = try objectKey(pointer, accountID: accountID, epoch: epoch)
         var chunks: [Data] = []
         chunks.reserveCapacity(pointer.chunkCount)
         for index in 0..<pointer.chunkCount {
@@ -67,7 +67,7 @@ public enum LargeObjectSealer {
         guard pointer.isWellFormed, pointer.keyEpoch == epoch.number, chunks.count == pointer.chunkCount else {
             throw MindCryptoError.invalidLargeObject
         }
-        let key = objectKey(pointer, accountID: accountID, epoch: epoch)
+        let key = try objectKey(pointer, accountID: accountID, epoch: epoch)
         var plaintext = Data(capacity: pointer.chunkCount * chunkSize)
         for (index, sealed) in chunks.enumerated() {
             guard sealed.count == sealedChunkSize, sealed.first == format else { throw MindCryptoError.invalidLargeObject }
@@ -85,14 +85,14 @@ public enum LargeObjectSealer {
         return Data(record)
     }
 
-    static func objectKey(_ pointer: LargeObjectPointer, accountID: UUID, epoch: KeyEpoch) -> SymmetricKey {
+    static func objectKey(_ pointer: LargeObjectPointer, accountID: UUID, epoch: KeyEpoch) throws -> SymmetricKey {
         var info = Data()
         info.appendLengthPrefixed(keyDomain)
         info.append(format)
         info.append(accountID.rawBytes)
         info.append(pointer.objectID.rawBytes)
         info.appendBigEndian(epoch.number)
-        return HKDF<SHA256>.deriveKey(inputKeyMaterial: epoch.key(for: .largeObjects), salt: pointer.seed, info: info, outputByteCount: 32)
+        return HKDF<SHA256>.deriveKey(inputKeyMaterial: try epoch.key(for: .largeObjects), salt: pointer.seed, info: info, outputByteCount: 32)
     }
 
     static func associatedData(_ pointer: LargeObjectPointer, index: Int, accountID: UUID) -> Data {

@@ -55,6 +55,23 @@ public struct KeychainStore: Sendable {
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
+    #if DEBUG
+    /// Tests only: adds an item the way builds before separate copies did,
+    /// opening with biometrics or the milliMind passcode, so a test can check
+    /// such items still unlock.
+    func addEarlierBiometryOrPasscodeItem(_ data: Data, account: KeyAccount, context: LAContext) throws {
+        var attributes = KeychainQuery.baseAttributes(account: account.rawValue, service: service)
+        attributes[kSecValueData as String] = data
+        guard let accessControl = SecAccessControlCreateWithFlags(
+            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.biometryAny, .or, .applicationPassword], nil
+        ) else { throw KeychainError.unexpectedStatus(errSecParam) }
+        attributes[kSecAttrAccessControl as String] = accessControl
+        attributes[kSecUseAuthenticationContext as String] = context
+        let status = backend.add(attributes)
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+    }
+    #endif
+
     /// Changes an item's protection in place, in one keychain operation, so
     /// the key is never deleted and re-added and can't be lost part-way.
     ///

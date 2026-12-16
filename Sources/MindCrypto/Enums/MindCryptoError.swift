@@ -44,6 +44,9 @@ public enum MindCryptoError: Error, Sendable, Equatable {
     /// A transfer message didn't open: the other device doesn't hold the
     /// code, or a message was altered, replayed or reordered.
     case transferRejected
+    /// The transfer channel failed to seal a message earlier and was closed:
+    /// it seals and opens nothing more.
+    case transferChannelClosed
     /// This backup key is the pre-post-quantum kind (P-256): new backups need
     /// the X-Wing one from the same 24 words.
     case legacyRecoveryKey

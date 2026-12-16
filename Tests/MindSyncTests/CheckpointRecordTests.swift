@@ -119,6 +119,9 @@ struct CheckpointRecordTests {
         // A removed author counts only up to its cutoff.
         let revoked = try DeviceListAuthor.revokeDevice(phone.deviceID, lastAcceptedDeviceSeq: 5, lastAcceptedEnvelopeHash: Data(repeating: 7, count: 32), in: list, signer: .device(mac)).list
         #expect(CheckpointAudit.withheldAuthors(claims: [position(phone, 7)], positions: mine, list: revoked, selfID: mac.deviceID).isEmpty)
+        // MC-023: an author the list never held is no one's chain to withhold.
+        let stranger = SyncCheckpoint(authorDeviceID: UUID(), deviceSeq: 4, envelopeHash: Data(repeating: 1, count: 32))
+        #expect(CheckpointAudit.withheldAuthors(claims: [stranger], positions: mine, list: list, selfID: mac.deviceID).isEmpty)
     }
 
     @Test func anEnvelopeStoredBeforeTheSignersCursorButUnseenWasWithheld() {

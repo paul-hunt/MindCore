@@ -20,6 +20,6 @@ public enum JobKey {
     public static func derive(_ identity: String, epoch: KeyEpoch) -> Data {
         var message = Data("milliMind.v1.job|".utf8)
         message.append(Data(identity.utf8))
-        return Data(HMAC<SHA256>.authenticationCode(for: message, using: epoch.key(for: .jobKeys)))
+        return Data(HMAC<SHA256>.authenticationCode(for: message, using: epoch.jobKeysKey))
     }
 }

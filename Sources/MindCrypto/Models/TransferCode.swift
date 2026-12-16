@@ -11,20 +11,27 @@ import Foundation
 /// ends derive their keys from. It lasts 5 minutes from when it was made
 /// or scanned (`isExpired`): `TransferHandshake` starts no connection after
 /// that. It is never stored.
+///
+/// Made only by `generate` or by reading a scanned code, so an ID and secret
+/// are always well formed and the secret is always fresh.
 public struct TransferCode: Sendable, Equatable {
     /// Names the transfer on the local network; not secret.
     public let id: String
     public let secret: Data
     public let createdAt: Date
+    /// When it was made or scanned, by a clock that setting the time can't
+    /// move: setting the clock back doesn't extend a code's life.
+    let started: ContinuousClock.Instant
 
     public static let lifetime: TimeInterval = 5 * 60
     static let prefix = "millimind-transfer:1:"
     static let idAlphabet = Array("abcdefghijkmnpqrstuvwxyz23456789")
 
-    public init(id: String, secret: Data, createdAt: Date = .now) {
+    init(id: String, secret: Data, createdAt: Date = .now, started: ContinuousClock.Instant = .now) {
         self.id = id
         self.secret = secret
         self.createdAt = createdAt
+        self.started = started
     }
 
     /// A fresh code: an 8-character ID and 32 random bytes.
@@ -51,9 +58,14 @@ public struct TransferCode: Sendable, Equatable {
     }
 
     /// Whether more than 5 minutes have passed since this device made or
-    /// scanned the code.
+    /// scanned the code, by the wall clock or by the monotonic one: whichever
+    /// says so first. `now` is for tests; the monotonic clock always runs.
     public func isExpired(at now: Date = .now) -> Bool {
-        now.timeIntervalSince(createdAt) > Self.lifetime
+        now.timeIntervalSince(createdAt) > Self.lifetime || started.duration(to: .now) > .seconds(Self.lifetime)
+    }
+
+    public static func == (lhs: TransferCode, rhs: TransferCode) -> Bool {
+        lhs.id == rhs.id && lhs.secret == rhs.secret && lhs.createdAt == rhs.createdAt
     }
 }
 

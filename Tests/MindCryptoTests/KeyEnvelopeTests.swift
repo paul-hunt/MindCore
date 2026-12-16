@@ -17,8 +17,8 @@ struct KeyEnvelopeTests {
         let opened = try envelope.open(with: device)
         #expect(opened.number == 3)
         #expect(opened.commitment == epoch.commitment)
-        #expect(opened.key(for: .sessionRecords) == epoch.key(for: .sessionRecords))
-        #expect(opened.key(for: .journalRecords) == epoch.key(for: .journalRecords))
+        #expect(try opened.key(for: .sessionRecords) == epoch.key(for: .sessionRecords))
+        #expect(try opened.key(for: .journalRecords) == epoch.key(for: .journalRecords))
     }
 
     @Test func onlyTheRecipientCanOpenIt() throws {

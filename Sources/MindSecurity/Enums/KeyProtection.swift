@@ -19,11 +19,10 @@ public enum KeyProtection: Sendable, Equatable {
     case biometryOnly
     /// Needs the device unlocked and the milliMind passcode, supplied through
     /// the authentication context. The device passcode is not enough.
-    ///
-    /// `allowsBiometry` combines it with biometrics as "either", which the
-    /// keychain satisfies by asking for biometrics first even when the
-    /// passcode is supplied; milliMind uses separate copies instead.
-    case appPassword(allowsBiometry: Bool)
+    /// Biometrics are a separate copy (`biometryOnly`), never combined with
+    /// it as "either": the keychain then asks for biometrics first even when
+    /// the passcode is supplied.
+    case appPassword
 
     public var accessibility: CFString {
         switch self {
@@ -38,8 +37,7 @@ public enum KeyProtection: Sendable, Equatable {
         case .background: nil
         case .userPresence: .userPresence
         case .biometryOnly: .biometryCurrentSet
-        case .appPassword(let allowsBiometry):
-            allowsBiometry ? [.biometryAny, .or, .applicationPassword] : .applicationPassword
+        case .appPassword: .applicationPassword
         }
     }
 

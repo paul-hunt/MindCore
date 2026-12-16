@@ -20,7 +20,15 @@ import Foundation
 /// two screens to show side by side before anything is sent.
 ///
 /// Non-copyable: the positions are the nonces, so a copy that sealed again
-/// would reuse one.
+/// would reuse one. A failure to seal closes the channel for good
+/// (`transferChannelClosed`): it never carries on from a position that may
+/// already have been used.
+///
+/// The positions catch a message dropped, replayed or reordered, but not
+/// the last ones missing: a connection that simply ends looks the same as
+/// one that was cut. Callers end a transfer with a message that says it is
+/// complete (the app sends the count and SHA-256 of what it sent), and treat
+/// a transfer without it as failed.
 public struct TransferChannel: ~Copyable, Sendable {
     /// Six digits both ends of this connection derive, and no other
     /// connection: shown on both screens, so the person can check that the
@@ -30,8 +38,9 @@ public struct TransferChannel: ~Copyable, Sendable {
     private let sendKey: SymmetricKey
     private let receiveKey: SymmetricKey
     private let id: Data
-    private var sent: UInt64 = 0
+    var sent: UInt64 = 0
     private var received: UInt64 = 0
+    private var isClosed = false
 
     static let salt = Data("milliMind transfer v3".utf8)
 
@@ -58,16 +67,26 @@ public struct TransferChannel: ~Copyable, Sendable {
     }
 
     /// Seals the next message to the other device.
-    public mutating func seal(_ message: Data) throws -> Data {
+    public mutating func seal(_ message: Data) throws(MindCryptoError) -> Data {
+        guard !isClosed, sent < .max else {
+            isClosed = true
+            throw .transferChannelClosed
+        }
         let position = sent
         sent += 1
-        let box = try AES.GCM.seal(message, using: sendKey, nonce: Self.nonce(position), authenticating: associated(position))
-        return box.ciphertext + box.tag
+        do {
+            let box = try AES.GCM.seal(message, using: sendKey, nonce: Self.nonce(position), authenticating: associated(position))
+            return box.ciphertext + box.tag
+        } catch {
+            isClosed = true
+            throw .transferChannelClosed
+        }
     }
 
     /// Opens the next message from the other device, which must be the one
     /// expected next.
     public mutating func open(_ sealed: Data) throws(MindCryptoError) -> Data {
+        guard !isClosed else { throw .transferChannelClosed }
         guard sealed.count >= 16 else { throw .transferRejected }
         let position = received
         do {

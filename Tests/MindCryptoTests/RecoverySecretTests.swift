@@ -29,7 +29,7 @@ struct RecoverySecretTests {
         #expect(read.matches(secret))
     }
 
-    @Test func theWordListIsTheStandardOne() {
+    @Test func theWordListIsTheStandardOne() throws {
         let list = RecoveryWordList.words
         #expect(list.count == 2048)
         #expect(list == list.sorted())
@@ -54,7 +54,7 @@ struct RecoverySecretTests {
         #expect(try RecoverySecret(words: secret.words.map { " \($0.capitalized) " }).matches(secret))
     }
 
-    @Test func saysWhatIsWrongWithTypedWords() {
+    @Test func saysWhatIsWrongWithTypedWords() throws {
         var words = Self.secret(repeating: 0x7f).words
         #expect(throws: RecoverySecretError.wrongWordCount(23)) { try RecoverySecret(words: Array(words.dropLast())) }
 
@@ -67,19 +67,21 @@ struct RecoverySecretTests {
         #expect(throws: RecoverySecretError.checksumMismatch) { try RecoverySecret(words: words) }
     }
 
-    @Test func autocompletesFromTheWordList() {
+    @Test func autocompletesFromTheWordList() throws {
         #expect(RecoverySecret.completions(for: "zo") == ["zone", "zoo"])
         #expect(RecoverySecret.completions(for: "ab", limit: 2) == ["abandon", "ability"])
         #expect(RecoverySecret.completions(for: "Abando ") == ["abandon"])
         #expect(RecoverySecret.completions(for: "").isEmpty)
         #expect(RecoverySecret.completions(for: "qx").isEmpty)
+        #expect(RecoverySecret.completions(for: "ab", limit: 0).isEmpty)
+        #expect(RecoverySecret.completions(for: "ab", limit: -1).isEmpty)
         #expect(RecoverySecret.isWord(" Zoo"))
         #expect(!RecoverySecret.isWord("zooo"))
     }
 
     /// The derived keys are fixed forever: if these change, every recovery
     /// envelope and genesis entry already made stops matching its secret.
-    @Test func derivedKeysNeverChange() {
+    @Test func derivedKeysNeverChange() throws {
         let secret = Self.secret(repeating: 0x7f)
         #expect(secret.signingPublicKey.hexString == "03a7e11c9fecb7f83ef8a8e8d875a16bcb592dec295ea9444af6eef2375990e77a")
         #expect(secret.signingPublicKey.count == 33)
@@ -87,6 +89,7 @@ struct RecoverySecretTests {
         #expect(secret.hybridSigningPublicKey.postQuantum.count == DevicePostQuantumSigningKey.publicKeySize)
         #expect(Data(SHA256.hash(data: secret.envelopePublicKey)).hexString == "2c934853baa51d010e491d0524382835bbabe2cd46b23927f73e81d6dedd70d8")
         #expect(Data(SHA256.hash(data: secret.hybridSigningPublicKey.postQuantum)).hexString == "9a8df390e90fd59f42f0940c90addd0061fcbe1cce9e90b9c8f94cd1ba62a733")
+        #expect(secret.keyAgreementPublicKey.hexString == "02ad33ea7d6068b53284981ae123631c377bafe5bfdff319ff76bc7b0cafc4c151")
     }
 
     @Test func theHybridSigningKeyNeedsBothHalves() throws {
@@ -141,7 +144,7 @@ struct RecoveryEnvelopeTests {
         // A person types their words on a new device.
         let opened = try envelope.open(with: try RecoverySecret(words: secret.words))
         #expect(opened.commitment == epoch.commitment)
-        #expect(opened.key(for: .sessionRecords) == epoch.key(for: .sessionRecords))
+        #expect(try opened.key(for: .sessionRecords) == epoch.key(for: .sessionRecords))
         #expect(throws: MindCryptoError.invalidRecoveryEnvelope) { try envelope.open(with: .generate()) }
     }
 
@@ -200,7 +203,7 @@ struct KeyHistoryEnvelopeTests {
         let earlier = try history.open(with: background)
         #expect(earlier.map(\.number) == [1, 2])
         #expect(earlier.map(\.commitment) == [one.commitment, two.commitment])
-        #expect(earlier[1].key(for: .sessionRecords) == two.key(for: .sessionRecords))
+        #expect(try earlier[1].key(for: .sessionRecords) == two.key(for: .sessionRecords))
     }
 
     @Test func onlyThatEpochOpensItAndItCantBeMoved() throws {

@@ -116,6 +116,18 @@ struct KeychainFailureTests {
     /// The passcode copy: the same key is kept as it is, without deleting
     /// it first; a different one the passcode opens is refused; only one
     /// the passcode can't open (an earlier passcode's) is replaced.
+    /// MC-015: a corrupt "newest epoch" doesn't make sign-out try every
+    /// number up to it; listed epochs still go whatever their number.
+    @Test func removingEveryEpochByNameIsBounded() throws {
+        let store = EpochKeyStore(keychain: keychain)
+        try store.save(.generate(number: 2))
+        try store.save(.generate(number: 70_000))
+        try store.deleteAll(through: .max)
+        #expect(try store.storedEpochNumbers().isEmpty)
+        #expect(faults.calls.filter { $0.operation == .delete }.count <= 3 * (Int(EpochKeyStore.maximumEpochsByName) + 2))
+        try store.deleteLegacySessionCopies(through: .max)
+    }
+
     @Test func thePasscodeCopyIsReplacedOnlyWhenItCantBeOpened() throws {
         let epoch = KeyEpoch.generate(number: 2)
         let account = KeyAccount.epochRootKey(2).passcodeCopy

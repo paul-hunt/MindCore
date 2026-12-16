@@ -33,6 +33,17 @@ struct TransferChannelTests {
         #expect(code.isExpired(at: start.addingTimeInterval(301)))
     }
 
+    /// MC-039: setting the clock back doesn't extend a code's life; the
+    /// monotonic clock still ends it after 5 minutes.
+    @Test func settingTheClockBackDoesntExtendACode() {
+        let now = Date()
+        let code = TransferCode(id: "abcdefgh", secret: Data(count: 32), createdAt: now,
+                                started: .now.advanced(by: .seconds(-301)))
+        #expect(code.isExpired(at: now))
+        #expect(code.isExpired(at: now.addingTimeInterval(-3600)))
+        #expect(!TransferCode.generate(now: now).isExpired(at: now.addingTimeInterval(-3600)))
+    }
+
     /// One connection's two ends, as two devices make them: each sends its
     /// commitment, then its greeting, then derives the channel from the
     /// other's.
@@ -73,6 +84,20 @@ struct TransferChannelTests {
         #expect(sealed.range(of: Data("shop".utf8)) == nil)
         #expect(link.senderGreeting.count == 32)
         #expect(link.senderGreeting != link.receiverGreeting)
+    }
+
+    /// MC-036: once sealing fails the channel is closed for good, so it never
+    /// seals again from a position that may already have been used.
+    @Test func aChannelThatFailsToSealStaysClosed() throws {
+        let code = TransferCode.generate()
+        var link = try Connection(code)
+        let fine = try link.sender.seal(Data("a".utf8))
+        link.sender.sent = .max
+        #expect(throws: MindCryptoError.transferChannelClosed) { try link.sender.seal(Data("b".utf8)) }
+        link.sender.sent = 1
+        #expect(throws: MindCryptoError.transferChannelClosed) { try link.sender.seal(Data("b".utf8)) }
+        #expect(throws: MindCryptoError.transferChannelClosed) { try link.sender.open(try link.receiver.seal(Data("c".utf8))) }
+        #expect(try link.receiver.open(fine) == Data("a".utf8))
     }
 
     /// A device that didn't scan the code can't send anything accepted.

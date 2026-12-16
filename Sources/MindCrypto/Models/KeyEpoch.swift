@@ -51,15 +51,21 @@ public struct KeyEpoch: Sendable {
 
     /// Derives the content key for a domain. Session records and the Session
     /// key's commitment use the Session key (strict tier, SECURITY_DESIGN.md §2.7);
-    /// every other domain uses the root key (background tier).
-    public func key(for domain: KeyDomain) -> SymmetricKey {
-        let input: SymmetricKey
+    /// every other domain uses the root key (background tier). A Session
+    /// domain on an epoch loaded without its Session key (a background load)
+    /// throws `sessionKeyUnavailable`.
+    public func key(for domain: KeyDomain) throws(MindCryptoError) -> SymmetricKey {
         if domain == .sessionRecords || domain == .sessionKeyCommitment {
-            guard let sessionKey else { preconditionFailure("Session records need the full epoch, not a background load") }
-            input = sessionKey
-        } else {
-            input = rootKey
+            guard let sessionKey else { throw .sessionKeyUnavailable }
+            return derive(domain, from: sessionKey)
         }
+        return derive(domain, from: rootKey)
+    }
+
+    /// The job-key domain's key: always from the root key, so it never throws.
+    var jobKeysKey: SymmetricKey { derive(.jobKeys, from: rootKey) }
+
+    private func derive(_ domain: KeyDomain, from input: SymmetricKey) -> SymmetricKey {
         var info = Data(domain.rawValue.utf8)
         info.appendBigEndian(number)
         return HKDF<SHA256>.deriveKey(inputKeyMaterial: input, info: info, outputByteCount: 32)
@@ -71,7 +77,7 @@ public struct KeyEpoch: Sendable {
     public var commitment: Data {
         var message = Data("milliMind.v1.epoch-commitment".utf8)
         message.appendBigEndian(number)
-        let mac = HMAC<SHA256>.authenticationCode(for: message, using: key(for: .keyCommitment))
+        let mac = HMAC<SHA256>.authenticationCode(for: message, using: derive(.keyCommitment, from: rootKey))
         return Data(mac)
     }
 
@@ -80,10 +86,10 @@ public struct KeyEpoch: Sendable {
     /// can't pair the right root key with a Session key of their own. `nil`
     /// for a background load, which has no Session key to check.
     public var sessionKeyCommitment: Data? {
-        guard sessionKey != nil else { return nil }
+        guard let sessionKey else { return nil }
         var message = Data("milliMind.v1.session-key-commitment".utf8)
         message.appendBigEndian(number)
-        let mac = HMAC<SHA256>.authenticationCode(for: message, using: key(for: .sessionKeyCommitment))
+        let mac = HMAC<SHA256>.authenticationCode(for: message, using: derive(.sessionKeyCommitment, from: sessionKey))
         return Data(mac)
     }
 }

@@ -32,4 +32,16 @@ struct PaddingTests {
         padded[0] = 0xFF
         #expect(throws: MindCryptoError.invalidPadding) { try Padding.unpad(padded) }
     }
+
+    /// MC-046: only what `pad` makes is read back: not a smaller or larger
+    /// total than the length's bucket, nor more than the maximum.
+    @Test func acceptsOnlyTheBucketForTheLength() throws {
+        let padded = try Padding.pad(Data("abc".utf8))
+        #expect(throws: MindCryptoError.invalidPadding) { try Padding.unpad(padded + Data(count: 1024)) }
+        #expect(throws: MindCryptoError.invalidPadding) { try Padding.unpad(padded.prefix(512)) }
+        #expect(throws: MindCryptoError.invalidPadding) { try Padding.unpad(Data(count: Padding.maximumPaddedSize + 65_536)) }
+        // A slice not starting at zero reads the same.
+        let slice = (Data([9, 9]) + padded).dropFirst(2)
+        #expect(try Padding.unpad(slice) == Data("abc".utf8))
+    }
 }

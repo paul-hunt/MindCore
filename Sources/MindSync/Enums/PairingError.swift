@@ -14,6 +14,9 @@ public enum PairingError: Error, Sendable, Equatable {
     case invalidMessage
     /// A message arrived out of order or twice.
     case outOfOrder
+    /// The channel failed to seal a message earlier and was closed: its
+    /// message counter can't be trusted, so it seals and opens nothing more.
+    case channelClosed
     /// A message wasn't the one expected at this point.
     case unexpectedMessage
     /// The device's keys don't match the ones in the code.

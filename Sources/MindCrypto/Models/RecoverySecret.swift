@@ -181,7 +181,7 @@ public struct RecoverySecret: Sendable {
     /// autocomplete. Empty for an empty prefix.
     public static func completions(for prefix: String, limit: Int = 4) -> [String] {
         let prefix = normalised(prefix)
-        guard !prefix.isEmpty else { return [] }
+        guard !prefix.isEmpty, limit > 0 else { return [] }
         let start = RecoveryWordList.words.partitioningIndex { $0 >= prefix }
         return Array(RecoveryWordList.words[start...].prefix { $0.hasPrefix(prefix) }.prefix(limit))
     }

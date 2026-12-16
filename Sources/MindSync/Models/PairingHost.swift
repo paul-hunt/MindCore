@@ -7,7 +7,11 @@ import MindCrypto
 /// The device showing the pairing QR code. It accepts exactly one scanner:
 /// the secret is single-use, so a second first message is refused even if it
 /// is valid (SECURITY_DESIGN.md §5).
-public struct PairingHost: Sendable {
+///
+/// Non-copyable: `isUsed` is what makes the secret single-use, so a copy
+/// taken before `accept` could accept a second scanner and open a second
+/// channel with the same keys.
+public struct PairingHost: ~Copyable, Sendable {
     public let invitation: PairingInvitation
     private let keyAgreementKey: DeviceKeyAgreementKey
     public private(set) var isUsed = false

@@ -26,12 +26,13 @@ struct PairingTests {
         let text = host.invitation.text
         #expect(text.count < 300)
         let scanned = try PairingInvitation(text: text)
-        #expect(scanned == host.invitation)
+        let shown = host.invitation
+        #expect(scanned == shown)
         #expect(scanned.displayer == PairingDisplayer(trusted.publicKeys))
         #expect(scanned.expiresAt.timeIntervalSinceNow <= PairingInvitation.maximumLifetime)
     }
 
-    @Test func otherCodesAreRefused() {
+    @Test func otherCodesAreRefused() throws {
         #expect(throws: PairingError.invalidCode) { try PairingInvitation(text: "https://example.com") }
         #expect(throws: PairingError.invalidCode) { try PairingInvitation(text: "MMPAIR:AAAA") }
         #expect(throws: PairingError.invalidCode) { try PairingInvitation(text: "MMPAIR:not base64!") }
@@ -61,7 +62,7 @@ struct PairingTests {
         #expect(PairingInvitation.expirySeconds(Date(timeIntervalSince1970: -5)) == 0)
     }
 
-    @Test func lifetimeIsCappedAtFiveMinutes() {
+    @Test func lifetimeIsCappedAtFiveMinutes() throws {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let invitation = PairingInvitation.create(displayerRole: .trustedDevice, displayer: trusted.publicKeys, lifetime: 3600, now: now)
         #expect(invitation.expiresAt == now.addingTimeInterval(300))
@@ -95,7 +96,7 @@ struct PairingTests {
         let done = try Pairing.complete(welcome, entries: [genesis.entry, approval.entry], identity: newcomer)
         #expect(done.list.head == approval.list.head)
         #expect(done.epoch.commitment == epoch.commitment)
-        #expect(done.epoch.key(for: .journalRecords) == epoch.key(for: .journalRecords))
+        #expect(try done.epoch.key(for: .journalRecords) == epoch.key(for: .journalRecords))
     }
 
     /// New device shows the code (e.g. a Mac without a camera); the trusted
@@ -137,7 +138,8 @@ struct PairingTests {
         let guess = PairingInvitation(requestID: host.invitation.requestID, displayerRole: .trustedDevice, displayer: PairingDisplayer(trusted.publicKeys), secret: Data(count: 32), expiresAt: host.invitation.expiresAt)
         let first = try PairingChannel.start(scanning: guess, firstMessage: Data("hi".utf8)).message
         #expect(throws: PairingError.invalidMessage) { _ = try host.accept(first) }
-        #expect(!host.isUsed)
+        let used = host.isUsed
+        #expect(!used)
     }
 
     @Test func theCodeWorksOnce() throws {
@@ -188,7 +190,7 @@ struct PairingTests {
         #expect(accepted.channel.confirmationCode != real.channel.confirmationCode)
     }
 
-    @Test func confirmationCodesAreSixDigits() {
+    @Test func confirmationCodesAreSixDigits() throws {
         for _ in 0..<50 {
             let code = PairingChannel.confirmationCode(SymmetricKey(size: .bits256))
             #expect(code.count == 6 && code.allSatisfy { ("0"..."9").contains($0) })
@@ -218,6 +220,23 @@ struct PairingTests {
         altered[altered.count - 1] ^= 1
         #expect(throws: PairingError.invalidMessage) { try scanner.open(altered) }
         #expect(try scanner.open(b) == Data("b".utf8))
+    }
+
+    /// MC-016: once sealing fails the channel is closed for good, so it never
+    /// seals again with a counter that may already have been used.
+    @Test func aChannelThatFailsToSealStaysClosed() throws {
+        var host = PairingHost(identity: trusted, role: .trustedDevice)
+        let start = try PairingChannel.start(scanning: host.invitation, firstMessage: Data("1".utf8))
+        var scanner = start.channel
+        var displayer = try host.accept(start.message).channel
+        let fine = try displayer.seal(Data("a".utf8))
+
+        displayer.sent = .max
+        #expect(throws: PairingError.channelClosed) { try displayer.seal(Data("b".utf8)) }
+        displayer.sent = 1
+        #expect(throws: PairingError.channelClosed) { try displayer.seal(Data("b".utf8)) }
+        #expect(throws: PairingError.channelClosed) { try displayer.open(try scanner.seal(Data("c".utf8))) }
+        #expect(try scanner.open(fine) == Data("a".utf8))
     }
 
     @Test func completionChecksItWasReallyAdded() throws {

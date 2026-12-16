@@ -17,8 +17,13 @@ public enum Padding {
 
     static let lengthPrefixSize = 4
 
-    /// The padded size for a plaintext of the given length.
-    public static func paddedSize(forPlaintextCount count: Int) -> Int {
+    /// The largest padded size: the bucket for `maximumPlaintextSize`.
+    static let maximumPaddedSize = paddedSize(forPlaintextCount: maximumPlaintextSize)
+
+    /// The padded size for a plaintext of the given length, which the
+    /// caller has checked is in `0...maximumPlaintextSize`.
+    static func paddedSize(forPlaintextCount count: Int) -> Int {
+        precondition((0...maximumPlaintextSize).contains(count), "Plaintext size checked by the caller")
         let needed = count + lengthPrefixSize
         if let bucket = buckets.first(where: { $0 >= needed }) {
             return bucket
@@ -38,14 +43,19 @@ public enum Padding {
         return padded
     }
 
+    /// Reads back exactly what `pad` makes: a length no more than
+    /// `maximumPlaintextSize`, zeros after it, and a total that is that
+    /// length's bucket (the buckets have never changed; changing them would
+    /// need a new format). Checked before anything is copied.
     public static func unpad(_ padded: Data) throws -> Data {
-        let bytes = [UInt8](padded)
-        guard bytes.count >= lengthPrefixSize else { throw MindCryptoError.invalidPadding }
-        let length = bytes[0..<lengthPrefixSize].reduce(0) { $0 << 8 | Int($1) }
-        let end = lengthPrefixSize + length
-        guard end <= bytes.count, bytes[end...].allSatisfy({ $0 == 0 }) else {
+        guard padded.count >= lengthPrefixSize, padded.count <= maximumPaddedSize else { throw MindCryptoError.invalidPadding }
+        let start = padded.startIndex
+        let length = padded[start..<(start + lengthPrefixSize)].reduce(0) { $0 << 8 | Int($1) }
+        guard length <= maximumPlaintextSize, padded.count == paddedSize(forPlaintextCount: length) else {
             throw MindCryptoError.invalidPadding
         }
-        return Data(bytes[lengthPrefixSize..<end])
+        let end = start + lengthPrefixSize + length
+        guard padded[end...].allSatisfy({ $0 == 0 }) else { throw MindCryptoError.invalidPadding }
+        return Data(padded[(start + lengthPrefixSize)..<end])
     }
 }

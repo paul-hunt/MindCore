@@ -32,7 +32,7 @@ public struct SessionRecordKey: Sendable {
         guard epoch.hasSessionKey else { throw MindCryptoError.sessionKeyUnavailable }
         self.accountID = accountID
         self.epochNumber = epoch.number
-        self.key = epoch.key(for: .sessionRecords)
+        self.key = try epoch.key(for: .sessionRecords)
     }
 
     private init(accountID: UUID, epochNumber: UInt32, key: SymmetricKey) {
