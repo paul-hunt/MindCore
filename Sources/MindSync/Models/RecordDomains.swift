@@ -10,22 +10,16 @@ import MindCrypto
 /// - Signed checkpoints (`CheckpointRecord`) go under `checkpoints`.
 /// - Records the app names as derived (made by a model from the person's
 ///   entries, such as reflections and memories) go under `derivedRecords`.
-/// - Everything else, including large-object pointers, goes under
-///   `journalRecords`.
-///
-/// **Transition.** Builds before separate domains open only
-/// `journalRecords`, and stop at an envelope they can't open. So a device
-/// seals under the other two only once every device trusted in its
-/// verified list has said it opens them (`allOpen(_:openers:)`); until then,
-/// everything goes under `journalRecords`, as before.
+/// - Everything else, including large-object pointers and types this app
+///   doesn't know, goes under `journalRecords`.
 ///
 /// **Reading.** The domain isn't in the header, so the server can't steer
 /// it: a reader tries `sealingDomains` in order, and only the right key
 /// opens an envelope (AES-GCM authentication, with the domain also in the
-/// associated data). A record opened under `derivedRecords` or `checkpoints`
-/// whose type this reader knows belongs to another domain is refused, so one
-/// key never stands in for another's records. Under `journalRecords` any type
-/// is accepted, as every record travelled there before.
+/// associated data). A record whose type this reader knows belongs to
+/// another domain is refused, whichever key opened it, so one key never
+/// stands in for another's records. A type the reader doesn't know (from a
+/// newer app) is accepted under any of the three, to be skipped as unknown.
 public struct RecordDomains: Sendable, Hashable {
     /// The domains a sync envelope may be sealed under, in the order a
     /// reader tries them.
@@ -46,8 +40,8 @@ public struct RecordDomains: Sendable, Hashable {
         self.derivedRecordTypes = derivedRecordTypes
     }
 
-    /// The domain a record of `recordType` is sealed under once every device
-    /// opens separate domains; `nil` for a type this reader doesn't know.
+    /// The domain a record of `recordType` belongs to; `nil` for a type this
+    /// reader doesn't know.
     public func domain(for recordType: String) -> KeyDomain? {
         if recordType == CheckpointRecord.recordType { return .checkpoints }
         if recordType == LargeObjectRecord.recordType || journalRecordTypes.contains(recordType) { return .journalRecords }
@@ -55,29 +49,18 @@ public struct RecordDomains: Sendable, Hashable {
         return nil
     }
 
-    /// The domain to seal a record of `recordType` under now: its own if
-    /// `separate` (every device opens them), else `journalRecords`.
-    public func sealingDomain(for recordType: String, separate: Bool) -> KeyDomain {
-        separate ? (domain(for: recordType) ?? .journalRecords) : .journalRecords
+    /// The domain a record of `recordType` is sealed under: its own, or
+    /// `journalRecords` for a type this app doesn't name.
+    public func sealingDomain(for recordType: String) -> KeyDomain {
+        domain(for: recordType) ?? .journalRecords
     }
 
     /// Whether a record of `recordType` that opened under `domain` may be
-    /// accepted: anything under `journalRecords`; under the other two, any
-    /// type this reader doesn't know belongs elsewhere (a type from a newer
-    /// app is accepted here and skipped later as unknown).
+    /// accepted: a known type only under its own domain; a type this reader
+    /// doesn't know under any of the three (accepted here, skipped later as
+    /// unknown).
     public func accepts(_ recordType: String, openedUnder domain: KeyDomain) -> Bool {
-        switch domain {
-        case .journalRecords: true
-        case .derivedRecords, .checkpoints: self.domain(for: recordType).map { $0 == domain } ?? true
-        default: false
-        }
-    }
-
-    /// Whether every device trusted now in `list` is in `openers`, the devices
-    /// that have said they open `derivedRecords` and `checkpoints`. Only then
-    /// may a device seal under them. Revoked devices don't count: nothing new
-    /// is written for them.
-    public static func allOpen(_ list: VerifiedDeviceList, openers: Set<UUID>) -> Bool {
-        !list.devices.isEmpty && list.devices.keys.allSatisfy(openers.contains)
+        guard Self.sealingDomains.contains(domain) else { return false }
+        return self.domain(for: recordType).map { $0 == domain } ?? true
     }
 }

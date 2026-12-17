@@ -5,8 +5,8 @@ import Foundation
 import MindCrypto
 
 /// Writes sync envelopes (SECURITY_DESIGN.md §7.1): pads and encrypts the record under
-/// one of the epoch's record keys (journal records unless `RecordDomains`
-/// says otherwise) with the header bound in, then signs header and
+/// the epoch's record key for its type (`RecordDomains`) with the header
+/// bound in, then signs header and
 /// ciphertext with the device's signing key (encrypt-then-sign), chained to
 /// the device's previous envelope.
 ///
@@ -23,9 +23,10 @@ public enum EnvelopeAuthor {
     ///   - epoch: the list's current epoch.
     ///   - previous: this device's last envelope (its own chain position),
     ///     or `nil` for its first.
-    ///   - domain: one of `RecordDomains.sealingDomains`; anything but
-    ///     `journalRecords` only once every device opens it
-    ///     (`RecordDomains.allOpen`).
+    ///   - domains: which record types go under which key; the same
+    ///     `RecordDomains` this app's readers pass to `EnvelopeReader`, which
+    ///     refuses a known type under any key but its own. The key is chosen
+    ///     from the record's type, never by the caller.
     /// - Returns: the envelope and this device's new chain position.
     /// - Throws: `MindSyncError.notListed`, `.rotationRequired`,
     ///   `.notCurrentEpoch` or `.notListHead` if the list doesn't allow it
@@ -36,13 +37,13 @@ public enum EnvelopeAuthor {
         identity: DeviceIdentity,
         epoch: KeyEpoch,
         after previous: SyncCheckpoint?,
-        domain: KeyDomain = .journalRecords
+        domains: RecordDomains = RecordDomains()
     ) throws -> (envelope: SyncEnvelope, checkpoint: SyncCheckpoint) {
         guard list.authorizedKeys(for: identity.deviceID) == identity.publicKeys else { throw MindSyncError.notListed }
         guard !list.needsEpochRotation, !list.epochPredatesRecoveryKey else { throw MindSyncError.rotationRequired }
         guard epoch.number == list.currentEpoch, list.confirms(epoch) else { throw MindSyncError.notCurrentEpoch }
         guard record.deviceListHead == list.head else { throw MindSyncError.notListHead }
-        return try seal(record, accountID: list.accountID, identity: identity, epoch: epoch, after: previous, domain: domain)
+        return try seal(record, accountID: list.accountID, identity: identity, epoch: epoch, after: previous, domain: domains.sealingDomain(for: record.recordType))
     }
 
     /// Seals without the list's checks, after the checked `seal` above,

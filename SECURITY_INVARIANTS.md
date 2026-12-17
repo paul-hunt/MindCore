@@ -281,10 +281,10 @@ Whether an item exists is answered with an error, never "no", when the keychain 
 
 ### INV-031: Decoders enforce documented formats and limits
 
-Every decoder accepts exactly what its encoder makes, within stated size limits, checked before allocating for it. Older formats are accepted only where the design says so, by version (backups 1 to 4, the X25519 inbox key, Session space copies sealed to the P-256 key, every record type under `journalRecords`).
+Every decoder accepts exactly what its encoder makes, within stated size limits, checked before allocating for it. Older formats are accepted only where the design says so, by version (backups 1 to 4, the X25519 inbox key, Session space copies sealed to the P-256 key). Each sync record type the reader knows is accepted only under its own record key.
 
 - **Enforced by:** library runtime.
-- **Tests:** `PaddingTests.acceptsOnlyTheBucketForTheLength`, `JournalBackupTests.oversizedHeadersRecipientsAndChunksAreRefused`, `.versionTwoBackupsStillOpenAndVersionThreeCantPassForOne`, `TransferChannelTests.framesStopAtTheMaximumTheReceiverTakes`, `ResponseSizeLimitTests`, `DeviceListTests.aDeviceWithoutItsPostQuantumKeysIsNotAdded`, `RecordDomainTests.derivedRecordsAndCheckpointsUnderTheJournalKeyStillRead`.
+- **Tests:** `PaddingTests.acceptsOnlyTheBucketForTheLength`, `JournalBackupTests.oversizedHeadersRecipientsAndChunksAreRefused`, `.versionTwoBackupsStillOpenAndVersionThreeCantPassForOne`, `TransferChannelTests.framesStopAtTheMaximumTheReceiverTakes`, `ResponseSizeLimitTests`, `DeviceListTests.aDeviceWithoutItsPostQuantumKeysIsNotAdded`, `RecordDomainTests.aDerivedRecordOrCheckpointUnderTheJournalKeyIsRefused`, `.theCheckedSealChoosesTheKeyFromTheType`.
 
 ### INV-032: Recovery-key derivation never changes
 
